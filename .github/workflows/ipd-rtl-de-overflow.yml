@@ -1,0 +1,99 @@
+name: RTL and narrow German accessibility QA
+on:
+  push:
+    branches: [qa/rtl-de-overflow-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare original and candidate at 320, 360, 390 and desktop
+        run: |
+          git worktree add --detach /tmp/ipd-overflow-base 0b6367ecc0dc1e51f0d959e162491193ced3178d
+          git show 990abfea967f88b0e22146b417841f0b0e8cb55f:assets/multilingual.css > assets/multilingual.css
+          for p in de/index.html de/privatchauffeur-ibiza/index.html; do git show "b195b4ed8c02f124f5447c3b2e35fa4fa13fc142:$p" > "$p"; done
+          pip install playwright beautifulsoup4
+          python -m playwright install --with-deps chromium
+          mkdir -p /tmp/ipd-overflow-qa
+          python - <<'PY'
+          from pathlib import Path
+          import threading,functools,json
+          from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          from bs4 import BeautifulSoup
+          base=Path('/tmp/ipd-overflow-base');cand=Path.cwd()
+          old=(base/'assets/multilingual.css').read_text()
+          new=(cand/'assets/multilingual.css').read_text()
+          assert new.startswith(old) and new.count('html[dir="rtl"] .skip:not(:focus)')==1
+          de=['de/index.html','de/privatchauffeur-ibiza/index.html']
+          for path in de:
+              a=(base/path).read_text();b=(cand/path).read_text()
+              assert b==a.replace('</head>','<style>@media(max-width:360px){.hero{grid-template-columns:minmax(0,1fr)}.hero-inner{min-width:0}.hero h1{overflow-wrap:anywhere;hyphens:auto}}</style>\n</head>')
+          ar=[]
+          for file in sorted((base/'ar').rglob('*.html')):
+              html=file.read_text()
+              soup=BeautifulSoup(html,'html.parser')
+              if soup.select_one('html[dir="rtl"]') and soup.select_one('.skip') and soup.select_one('link[href="/assets/multilingual.css"]'):
+                  ar.append(str(file.relative_to(base)))
+          assert len(ar)>0,ar
+          control=['fr/index.html','index.html','de/flughafentransfer-ibiza/index.html']
+          print('Arabic pages with shared skip link:',len(ar),ar,flush=True)
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*a):pass
+          servers=[]
+          for root in [base,cand]:
+              s=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(root)))
+              threading.Thread(target=s.serve_forever,daemon=True).start();servers.append(s)
+          results=[];fail=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              contexts=[browser.new_context(),browser.new_context()]
+              for ctx in contexts:
+                  ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(('http://127.0.0.1:','https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+              for path in ar+de+control:
+                  for w in [320,360,390,1440]:
+                      pair=[]
+                      for n,s in enumerate(servers):
+                          page=contexts[n].new_page();page.set_viewport_size({'width':w,'height':900})
+                          page.goto(f'http://127.0.0.1:{s.server_port}/{path}',wait_until='load',timeout=30000)
+                          page.evaluate('document.fonts.ready')
+                          state=page.evaluate("""()=>{const h=document.querySelector('h1'),sk=document.querySelector('.skip');return {overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),h1overflow:h?Math.max(0,h.scrollWidth-h.clientWidth):0,heading:h?.innerText,title:document.title,canonical:document.querySelector('link[rel=canonical]')?.getAttribute('href'),lang:document.documentElement.lang,links:document.querySelectorAll('a[href]').length,skip:sk?.getAttribute('href'),skipLabel:sk?.innerText,offenders:[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&(r.right>innerWidth+2||r.left< -2)}).filter(e=>!e.closest('.skip,.skip-link,[class*="sr-only"],[class*="visually-hidden"]')).slice(0,8).map(e=>({tag:e.tagName,cls:typeof e.className==='string'?e.className:'',width:Math.round(e.getBoundingClientRect().width)}))}}""")
+                          if n==1 and path in ar:
+                              page.keyboard.press('Tab')
+                              focus=page.evaluate("""()=>{const e=document.activeElement,r=e.getBoundingClientRect(),s=getComputedStyle(e);return {isSkip:e.classList.contains('skip'),visible:r.width>1&&r.height>1&&r.left>=0&&r.right<=innerWidth+1&&s.clipPath==='none',href:e.getAttribute('href')}}""")
+                              state['focus']=focus
+                              if focus['isSkip']:
+                                  page.keyboard.press('Enter')
+                                  state['activated']=page.evaluate("""()=>location.hash===document.querySelector('.skip').getAttribute('href')&&!!document.getElementById(location.hash.slice(1))""")
+                              else:state['activated']=False
+                              if not (focus['isSkip'] and focus['visible'] and state['activated']):fail.append({'path':path,'width':w,'issue':'keyboard skip','state':state})
+                              page.evaluate('document.activeElement.blur()')
+                              page.evaluate('window.scrollTo(0,0)')
+                          if path in [ar[0],*de] and w in [320,390,1440]:page.screenshot(path='/tmp/ipd-overflow-qa/'+path.replace('/','_')+f'-{w}-{n}.png')
+                          pair.append(state);page.close()
+                      a,b=pair
+                      if any(a[k]!=b[k] for k in ['heading','title','canonical','lang','links','skip','skipLabel']):fail.append({'path':path,'width':w,'issue':'SEO/content changed'})
+                      if path in ar+de and b['overflow']>1:fail.append({'path':path,'width':w,'issue':'remaining overflow','before':a['overflow'],'after':b['overflow'],'offenders':b['offenders']})
+                      if path in de and b['h1overflow']>1:fail.append({'path':path,'width':w,'issue':'heading overflow','after':b['h1overflow']})
+                      if path in control and (a['overflow']!=b['overflow'] or a['h1overflow']!=b['h1overflow']):fail.append({'path':path,'width':w,'issue':'control changed'})
+                      results.append({'path':path,'width':w,'before':a,'after':b})
+              browser.close()
+          result={'arabic_pages':len(ar),'german_pages':len(de),'control_pages':len(control),'comparisons':len(results),'failures':fail,'measurements':[{'path':x['path'],'width':x['width'],'before':x['before']['overflow'],'after':x['after']['overflow'],'focus':x['after'].get('focus'),'activated':x['after'].get('activated')} for x in results]}
+          Path('/tmp/ipd-overflow-qa/result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+          print(json.dumps(result,ensure_ascii=False),flush=True)
+          assert not fail,fail
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: overflow-accessibility-qa
+          path: /tmp/ipd-overflow-qa/
