@@ -1,0 +1,64 @@
+name: Live font deployment verification
+on:
+  push:
+    branches: [qa/live-font-deployment-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published HTML, canonicals and corrected fonts
+        run: |
+          python - <<'PY'
+          import urllib.request,urllib.error,subprocess,concurrent.futures,html.parser,time,json
+          from pathlib import Path
+          base='https://ibizaprivatedrivers.com'
+          old='https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght;500;600&family=Manrope:wght;400;500;600&display=swap'
+          good=old.replace('wght;','wght@')
+          files=subprocess.check_output(['git','diff','--name-only','249db45ba9c1047dfdc5b73d7036a1ed5ace353a','562c5ce046fca076457e885ea5f1639dbd7bb21b'],text=True).splitlines()
+          files+=['contact/index.html','fr/guides/chauffeur-prive-ibiza-2026/index.html','de/guides/privatchauffeur-ibiza-2026/index.html','ar/guides/private-chauffeur-ibiza-2026/index.html']
+          assert len(set(files))==80
+          class Links(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__();self.fonts=[];self.canonical=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=='link':
+                      a=dict(attrs)
+                      href=a.get('href','')
+                      if 'fonts.googleapis.com/css2' in href:self.fonts.append(href)
+                      if a.get('rel')=='canonical':self.canonical.append(href)
+          def fetch(path,stamp):
+              url=base+'/'+path.replace('index.html','')+'?font-final='+str(stamp)
+              request=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Cache-Control':'no-cache'})
+              try:
+                  with urllib.request.urlopen(request,timeout=15) as r: body=r.read().decode();status=r.status;final=r.geturl()
+              except urllib.error.HTTPError as e:
+                  if path!='404.html':raise
+                  body=e.read().decode();status=e.code;final=e.geturl()
+              return body,status,final
+          def check(path):
+              expected=Links();expected.feed(Path(path).read_text())
+              try:
+                  body,status,final=fetch(path,time.time_ns())
+                  got=Links();got.feed(body)
+                  return {'path':path,'http':status,'correct':good in got.fonts and old not in got.fonts,'canonical_ok':got.canonical==expected.canonical,'final':final}
+              except Exception as e:return {'path':path,'correct':False,'canonical_ok':False,'error':str(e)}
+          for attempt in range(12):
+              sentinel=check('de/index.html')
+              if sentinel['correct']:break
+              time.sleep(5)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              result=list(pool.map(check,files))
+          errors=[x for x in result if not x['correct'] or not x['canonical_ok']]
+          print(json.dumps({'checked':len(result),'passed':len(result)-len(errors),'errors':errors},ensure_ascii=False),flush=True)
+          assert not errors,errors
+          body,status,_=fetch('de/guides/privatchauffeur-ibiza-2026/index.html',time.time_ns())
+          assert '@media(max-width:360px){.hero h1{overflow-wrap:anywhere;hyphens:auto}}' in body
+          print('German narrow mobile CSS still published',flush=True)
+          PY
