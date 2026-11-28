@@ -22,15 +22,15 @@ jobs:
           PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
           JEKYLL_GITHUB_TOKEN: ${{ github.token }}
         run: |
-          git worktree add --detach /tmp/ipd-base c25d36ad6f0f9118e6d5888cdf640060eeeb9052
-          git worktree add --detach /tmp/ipd-cand 562c5ce046fca076457e885ea5f1639dbd7bb21b
-          cp /tmp/ipd-base/186fb17216944c8aab8c89be4e539da4.txt /tmp/ipd-cand/
+          git worktree add --detach /tmp/ipd-base f90d460d3b3c0573bcbb1c30c2e64d1854182542
           printf 'source "https://rubygems.org"\ngem "github-pages", group: :jekyll_plugins\n' > /tmp/Gemfile
           export BUNDLE_GEMFILE=/tmp/Gemfile
           bundle install --jobs 4 --retry 2
           printf 'theme: jekyll-theme-primer\nurl: https://ibizaprivatedrivers.com\ntitle: ibizaprivatedrivers.com\nrepository: abotamarin51-jpg/ibizaprivatedrivers.com\n' > /tmp/ipd-test-config.yml
           (cd /tmp/ipd-base && bundle exec jekyll build --destination /tmp/ipd-base-out --config /tmp/ipd-test-config.yml)
-          (cd /tmp/ipd-cand && bundle exec jekyll build --destination /tmp/ipd-cand-out --config /tmp/ipd-test-config.yml)
+          (cd /tmp/ipd-base && git diff --name-only 249db45ba9c1047dfdc5b73d7036a1ed5ace353a 562c5ce046fca076457e885ea5f1639dbd7bb21b | while IFS= read -r path; do git show "562c5ce046fca076457e885ea5f1639dbd7bb21b:$path" > "$path"; done)
+          (cd /tmp/ipd-base && bundle exec jekyll build --destination /tmp/ipd-cand-out --config /tmp/ipd-test-config.yml)
+          diff -u /tmp/ipd-base-out/conductor-privado-ibiza/index.html /tmp/ipd-cand-out/conductor-privado-ibiza/index.html || true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -52,7 +52,10 @@ jobs:
               orig=(a/p).read_bytes(); updated=(b/p).read_bytes()
               assert orig.count(old)==1 and updated==orig.replace(old,new),p
           for p in ['index.html','sitemap.xml','robots.txt','sitemap-priority.xml','conductor-privado-ibiza/index.html']:
-              assert (a/p).read_bytes()==(b/p).read_bytes(),p
+              if (a/p).read_bytes()!=(b/p).read_bytes():
+                  import difflib
+                  print('Protected difference',p, ''.join(difflib.unified_diff((a/p).read_text().splitlines(True),(b/p).read_text().splitlines(True)))[:10000],flush=True)
+                  raise AssertionError(p)
           print('Generated 76-page comparison passed; protected home, sitemap, robots and Spanish page unchanged',flush=True)
           urls=[x.text for x in ET.parse(a/'sitemap.xml').getroot().iter() if x.tag.rsplit('}',1)[-1]=='loc']
           assert len(urls)==99 and len(set(urls))==99, len(urls)
