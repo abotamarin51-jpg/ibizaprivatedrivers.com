@@ -1,0 +1,46 @@
+name: Live final three corrections
+on:
+  push:
+    branches: [qa/live-final-three-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install requests beautifulsoup4
+          python - <<'PY'
+          import requests,time,concurrent.futures,xml.etree.ElementTree as ET,json
+          from bs4 import BeautifulSoup
+          base='https://ibizaprivatedrivers.com'
+          def get(u):
+              r=requests.get(u,params={'finalqa':time.time_ns()},headers={'Cache-Control':'no-cache','User-Agent':'Mozilla/5.0 IPD-owner-quality-check'},timeout=20);r.raise_for_status();return r.text
+          def sm(path):
+              return {next(c.text for c in e if c.tag.rsplit('}',1)[-1]=='loc'):next(c.text for c in e if c.tag.rsplit('}',1)[-1]=='lastmod') for e in ET.fromstring(get(base+path)) if e.tag.rsplit('}',1)[-1]=='url'}
+          for _ in range(18):
+              s=sm('/sitemap.xml')
+              es=get(base+'/conductor-privado-ibiza/')
+              if '/analytics.js' in es and s.get(base+'/ar/')=='2026-11-28' and 'Cormorant+Garamond:wght;500;600' not in get(base+'/private-taxi-ibiza/'):break
+              time.sleep(5)
+          else:raise AssertionError('New deployment not confirmed')
+          assert len(s)==99 and len(set(s))==99
+          p=sm('/sitemap-priority.xml');assert len(p)==33 and all(s.get(u)==d for u,d in p.items())
+          assert sum(d=='2026-11-28' for d in s.values())==12
+          assert sum(d=='2026-11-28' for d in p.values())==6
+          def check(u):
+              try:
+                  html=get(u);soup=BeautifulSoup(html,'html.parser')
+                  return {'url':u,'canonical':[x.get('href') for x in soup.select('link[rel=canonical]')]==[u],'bad_font':'Cormorant+Garamond:wght;500;600' in html}
+              except Exception as e:return {'url':u,'error':str(e)}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:rows=list(pool.map(check,s))
+          errors=[x for x in rows if 'error' in x or not x['canonical'] or x['bad_font']]
+          e=BeautifulSoup(es,'html.parser')
+          assert e.html.get('lang')=='es' and len(e.select('script[src="/analytics.js"]'))==1
+          print('FINAL_LIVE '+json.dumps({'urls':len(rows),'passed':len(rows)-len(errors),'errors':errors,'spanish_analytics':True,'lastmod_main':12,'lastmod_priority':6}),flush=True)
+          assert not errors,errors
+          PY
