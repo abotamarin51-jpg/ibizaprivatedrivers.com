@@ -1,0 +1,104 @@
+name: Full font correction QA (isolated)
+on:
+  push:
+    branches: [qa/font-bulk-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate exact 76-file patch and source rendered layout
+        run: |
+          git worktree add --detach /tmp/ipd-font-baseline 249db45ba9c1047dfdc5b73d7036a1ed5ace353a
+          pip install playwright beautifulsoup4
+          python -m playwright install --with-deps chromium
+          mkdir -p /tmp/ipd-font-bulk
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess, threading, functools, json, concurrent.futures
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          from bs4 import BeautifulSoup
+          base=Path('/tmp/ipd-font-baseline')
+          cand=Path.cwd()
+          paths=subprocess.check_output(['git','diff','--name-only','249db45ba9c1047dfdc5b73d7036a1ed5ace353a','562c5ce046fca076457e885ea5f1639dbd7bb21b'],text=True).splitlines()
+          old=b'https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght;500;600&amp;family=Manrope:wght;400;500;600&amp;display=swap'
+          new=old.replace(b'wght;',b'wght@')
+          assert len(paths)==76 and all(x.endswith('.html') for x in paths) and 'index.html' not in paths
+          for f in paths:
+              a=(base/f).read_bytes(); b=(cand/f).read_bytes()
+              assert a.count(old)==1 and b==a.replace(old,new), f
+          print('Exact source comparison passed for all 76 HTML files',flush=True)
+          # Serve HTML without Jekyll frontmatter (unchanged in this patch).
+          class Preview(SimpleHTTPRequestHandler):
+              def log_message(self,*a): pass
+              def do_GET(self):
+                  p=Path(self.translate_path(self.path))
+                  if p.is_dir(): p=p/'index.html'
+                  if p.is_file() and p.suffix=='.html':
+                      data=p.read_bytes()
+                      if data.startswith(b'---\n'):
+                          data=data.split(b'---\n',2)[-1]
+                      self.send_response(200); self.send_header('Content-type','text/html; charset=utf-8'); self.end_headers(); self.wfile.write(data); return
+                  return super().do_GET()
+          servers=[]
+          for root in [base,cand]:
+              s=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Preview,directory=str(root)))
+              threading.Thread(target=s.serve_forever,daemon=True).start(); servers.append(s)
+          # Skip automatic redirects, and confirm their original markup is identical except fonts.
+          normal=[]; redirects=[]
+          for f in paths:
+              soup=BeautifulSoup((base/f).read_text(),'html.parser')
+              if soup.find('meta',attrs={'http-equiv':lambda x:x and x.lower()=='refresh'}): redirects.append(f)
+              else: normal.append(f)
+          print('Redirect stubs:',len(redirects),'Browser pages:',len(normal),flush=True)
+          def check(part):
+              findings=[]; count=0
+              with sync_playwright() as p:
+                  browser=p.chromium.launch()
+                  contexts=[browser.new_context(viewport={'width':320,'height':900}),browser.new_context(viewport={'width':320,'height':900})]
+                  for context in contexts:
+                      context.route('**/*',lambda r:r.continue_() if r.request.url.startswith(('http://127.0.0.1:','https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+                  for f in part:
+                      for width in [320,390,1440]:
+                          pair=[]
+                          for i,s in enumerate(servers):
+                              page=contexts[i].new_page();page.set_viewport_size({'width':width,'height':900})
+                              page.goto(f'http://127.0.0.1:{s.server_port}/{f}',wait_until='load',timeout=30000)
+                              page.evaluate('document.fonts.ready')
+                              state=page.evaluate("""() => ({overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),heading:document.querySelector('h1')?.innerText,lang:document.documentElement.lang,dir:document.documentElement.dir,links:document.querySelectorAll('a[href]').length,fonts:[...document.fonts].map(x=>({family:x.family,status:x.status})),title:document.title})""")
+                              if i==1:
+                                  page.evaluate("""async()=>{await Promise.all([document.fonts.load('500 20px "Cormorant Garamond"'),document.fonts.load('400 16px Manrope')])}""")
+                                  state['loaded']=page.evaluate("""()=>[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family)""")
+                              pair.append(state);page.close()
+                          a,b=pair;count+=1
+                          if any(a[k]!=b[k] for k in ['heading','lang','dir','links','title']):findings.append({'path':f,'width':width,'issue':'content mismatch'})
+                          if b['overflow']>a['overflow']+1:findings.append({'path':f,'width':width,'issue':'overflow regression','before':a['overflow'],'after':b['overflow']})
+                          if b['overflow']>1:findings.append({'path':f,'width':width,'issue':'remaining overflow','before':a['overflow'],'after':b['overflow']})
+                          if not all(any(name in font for font in b['loaded']) for name in ['Cormorant Garamond','Manrope']):findings.append({'path':f,'width':width,'issue':'font missing'})
+                  browser.close()
+              return findings,count
+          parts=[normal[i::4] for i in range(4)]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              outcomes=list(pool.map(check,parts))
+          findings=[f for fs,n in outcomes for f in fs]
+          count=sum(n for fs,n in outcomes)
+          result={'checked_files':len(paths),'redirect_stubs':len(redirects),'browser_pairs':count,'findings':findings}
+          Path('/tmp/ipd-font-bulk/result.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,ensure_ascii=False),flush=True)
+          assert not any(f['issue']!='remaining overflow' for f in findings),findings
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: font-bulk-qa
+          path: /tmp/ipd-font-bulk/
