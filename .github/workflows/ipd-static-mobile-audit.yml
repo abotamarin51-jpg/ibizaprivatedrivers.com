@@ -1,0 +1,133 @@
+name: German mobile and static SEO audit
+on:
+  push:
+    branches: [qa/german-mobile-and-static-audit-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Static sitemap, JSON-LD and image checks
+        run: |
+          pip install beautifulsoup4 playwright
+          mkdir -p /tmp/ipd-static-audit
+          python - <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlparse,urljoin,unquote
+          import json,re,xml.etree.ElementTree as ET
+          from bs4 import BeautifulSoup
+          root=Path.cwd()
+          urls=[x.text for x in ET.parse('sitemap.xml').getroot().iter('{*}loc')]
+          missing=[]; bad=[]; no_schema=[]; schema_pages=0; blocks=0; images=set(); missing_images=[]; alt_missing=[]; unparsed=[]
+          for url in urls:
+              path=unquote(urlparse(url).path).lstrip('/')
+              candidates=[root/path/'index.html',root/path,root/(path.rstrip('/')+'.md')]
+              file=next((x for x in candidates if x.is_file()),None)
+              if not file: missing.append(url);continue
+              data=file.read_text()
+              soup=BeautifulSoup(data,'html.parser')
+              tags=soup.find_all('script',type='application/ld+json')
+              if tags: schema_pages+=1
+              else: no_schema.append(url)
+              for tag in tags:
+                  blocks+=1
+                  try: json.loads(tag.get_text())
+                  except Exception as e:bad.append({'url':url,'error':str(e)})
+              for im in soup.find_all('img'):
+                  if not im.has_attr('alt'):alt_missing.append({'page':url,'src':im.get('src')})
+              for tag in soup.find_all(['img','source']):
+                  refs=[tag.get('src','')]+[x.strip().split()[0] for x in tag.get('srcset','').split(',') if x.strip() and not x.strip().startswith('data:')]
+                  for ref in refs:
+                      if not ref or ref.startswith(('data:','{{')):continue
+                      u=urlparse(urljoin(url,ref))
+                      if u.hostname not in ['ibizaprivatedrivers.com','www.ibizaprivatedrivers.com']:continue
+                      p=unquote(u.path).lstrip('/')
+                      images.add(p)
+                      if not (root/p).is_file():missing_images.append({'page':url,'image':p})
+          result={'sitemap_urls':len(urls),'missing_source':missing,'schema_pages':schema_pages,'jsonld_blocks':blocks,'invalid_jsonld':bad,'pages_without_jsonld':no_schema,'unique_local_image_references':len(images),'missing_local_image_references':missing_images,'img_without_alt_attribute':alt_missing}
+          Path('/tmp/ipd-static-audit/static.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,ensure_ascii=False),flush=True)
+          PY
+      - name: German guide browser regression
+        run: |
+          python -m playwright install --with-deps chromium
+          git worktree add --detach /tmp/ipd-mobile-base c25d36ad6f0f9118e6d5888cdf640060eeeb9052
+          python - <<'PY'
+          from pathlib import Path
+          import threading, functools,json
+          from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          path='de/guides/privatchauffeur-ibiza-2026/index.html'
+          base=Path('/tmp/ipd-mobile-base'); candidate=Path.cwd()
+          a=(base/path).read_text();b=(candidate/path).read_text()
+          css='@media(max-width:360px){.hero h1{overflow-wrap:anywhere;hyphens:auto}}'
+          assert b==a.replace('</style>',css+'</style>')
+          servers=[]
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*a):pass
+          for root in [base,candidate]:
+              s=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(root)))
+              threading.Thread(target=s.serve_forever,daemon=True).start();servers.append(s)
+          results=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for w in [320,360,390,1440]:
+                  pair=[]
+                  for i,s in enumerate(servers):
+                      page=browser.new_page(viewport={'width':w,'height':900})
+                      page.route('**/*',lambda r:r.continue_() if r.request.url.startswith(('http://127.0.0.1:','https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+                      page.goto(f'http://127.0.0.1:{s.server_port}/{path}',wait_until='load')
+                      page.evaluate('document.fonts.ready')
+                      state=page.evaluate("""()=>({overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),heading:document.querySelector('h1').innerText,h1overflow:document.querySelector('h1').scrollWidth-document.querySelector('h1').clientWidth,links:document.querySelectorAll('a[href]').length,title:document.title,offenders:[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1&&e.getBoundingClientRect().width>0).slice(0,12).map(e=>({tag:e.tagName,cls:e.className,text:e.innerText?.slice(0,60)}))})""")
+                      page.screenshot(path=f'/tmp/ipd-static-audit/german-{w}-{i}.png')
+                      pair.append(state);page.close()
+                  results.append({'width':w,'baseline':pair[0],'candidate':pair[1]})
+                  assert pair[0]['heading']==pair[1]['heading'] and pair[0]['links']==pair[1]['links'] and pair[0]['title']==pair[1]['title']
+              browser.close()
+          print(json.dumps(results,ensure_ascii=False),flush=True)
+          Path('/tmp/ipd-static-audit/mobile.json').write_text(json.dumps(results,indent=2))
+          assert all(x['candidate']['overflow']<=1 and x['candidate']['h1overflow']<=1 for x in results),results
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: static-mobile-audit
+          path: /tmp/ipd-static-audit/
+  lighthouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run independent Lighthouse lab on public homepage and two services
+        run: |
+          mkdir -p /tmp/ipd-lighthouse
+          npm install --prefix /tmp/ipd-lh --no-audit --no-fund lighthouse
+          CHROME_PATH=$(command -v google-chrome || command -v chromium)
+          export CHROME_PATH
+          for entry in home:/ airport:/airport-transfers/ chauffeur:/chauffeur-service/; do
+            name=${entry%%:*}
+            path=${entry#*:}
+            /tmp/ipd-lh/node_modules/.bin/lighthouse "https://ibizaprivatedrivers.com$path" --quiet --output=json --output-path="/tmp/ipd-lighthouse/$name-mobile.json" --chrome-flags="--headless --no-sandbox" --only-categories=performance,seo,accessibility || true
+          done
+          python - <<'PY'
+          import json,pathlib
+          for f in pathlib.Path('/tmp/ipd-lighthouse').glob('*.json'):
+              d=json.loads(f.read_text());a=d.get('audits',{})
+              print(json.dumps({'file':f.name,'requested':d.get('requestedUrl'),'final':d.get('finalDisplayedUrl'),'scores':{k:v.get('score') for k,v in d.get('categories',{}).items()},'metrics':{k:a.get(k,{}).get('numericValue') for k in ['largest-contentful-paint','cumulative-layout-shift','total-blocking-time','first-contentful-paint','speed-index']},'runtimeError':d.get('runtimeError')}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-lighthouse-lab
+          path: /tmp/ipd-lighthouse/
