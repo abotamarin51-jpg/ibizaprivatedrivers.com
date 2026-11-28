@@ -1,0 +1,45 @@
+name: Live German and international mobile verification
+on:
+  push:
+    branches: [qa/live-mobile-international-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Confirm production CSS and inspect international mobile layouts
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          import json,urllib.request
+          from playwright.sync_api import sync_playwright
+          base='https://ibizaprivatedrivers.com'
+          path='/de/guides/privatchauffeur-ibiza-2026/'
+          request=urllib.request.Request(base+path+'?mobile-verify=20261128',headers={'User-Agent':'Mozilla/5.0','Cache-Control':'no-cache'})
+          with urllib.request.urlopen(request,timeout=20) as r:
+              html=r.read().decode()
+              assert r.status==200
+          assert '@media(max-width:360px){.hero h1{overflow-wrap:anywhere;hyphens:auto}}' in html
+          print('Public CSS rule verified',flush=True)
+          results=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for path in ['/de/guides/privatchauffeur-ibiza-2026/','/de/','/de/privatchauffeur-ibiza/','/fr/','/ar/','/ar/private-chauffeur-ibiza/','/conductor-privado-ibiza/','/']:
+                  for width in [320,390]:
+                      page=browser.new_page(viewport={'width':width,'height':900})
+                      page.route('**/*',lambda r:r.continue_() if r.request.url.startswith((base,'https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+                      page.goto(base+path+'?mobile-verify=20261128',wait_until='load',timeout=30000)
+                      page.evaluate('document.fonts.ready')
+                      state=page.evaluate("""()=>{const h=document.querySelector('h1');const before=Math.max(0,document.documentElement.scrollWidth-innerWidth);const off=[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&(r.right>innerWidth+2||r.left< -2)}).filter(e=>!e.closest('.skip,.skip-link,[class*="sr-only"],[class*="visually-hidden"]')).slice(0,10).map(e=>({tag:e.tagName,cls:typeof e.className==='string'?e.className:'',width:Math.round(e.getBoundingClientRect().width)}));const skips=[...document.querySelectorAll('.skip,.skip-link')].map(e=>({class:e.className,left:Math.round(e.getBoundingClientRect().left),right:Math.round(e.getBoundingClientRect().right)}));return {lang:document.documentElement.lang,dir:document.documentElement.dir,canonical:document.querySelector('link[rel=canonical]')?.href,overflow:before,h1overflow:h?Math.max(0,h.scrollWidth-h.clientWidth):null,offenders:off,skipLinks:skips}}""")
+                      state.update(path=path,width=width)
+                      print(json.dumps(state,ensure_ascii=False),flush=True);results.append(state);page.close()
+              browser.close()
+          assert all(x['overflow']<=1 and x['h1overflow']<=1 for x in results if x['path']=='/de/guides/privatchauffeur-ibiza-2026/')
+          print('German production layout verified',flush=True)
+          PY
