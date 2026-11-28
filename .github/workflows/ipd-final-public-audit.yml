@@ -1,0 +1,134 @@
+name: Final public website audit
+on:
+  push:
+    branches: [qa/final-public-audit-20261128]
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Audit 99 live pages, conversion destinations, sitemap and AI files
+        run: |
+          pip install beautifulsoup4 requests playwright
+          python -m playwright install --with-deps chromium
+          mkdir -p /tmp/ipd-final-audit
+          python - <<'PY'
+          import requests,concurrent.futures,xml.etree.ElementTree as ET,json,re
+          from pathlib import Path
+          from urllib.parse import urlparse,urljoin
+          from bs4 import BeautifulSoup
+          base='https://ibizaprivatedrivers.com'
+          headers={'User-Agent':'Mozilla/5.0 IPD-owner-quality-check'}
+          def get(url):
+              return requests.get(url,headers=headers,timeout=20)
+          def parse_sitemap(path):
+              r=get(base+path);r.raise_for_status()
+              root=ET.fromstring(r.content)
+              return {next(c.text for c in e if c.tag.rsplit('}',1)[-1]=='loc'):next((c.text for c in e if c.tag.rsplit('}',1)[-1]=='lastmod'),None) for e in root if e.tag.rsplit('}',1)[-1]=='url'}
+          sm=parse_sitemap('/sitemap.xml');priority=parse_sitemap('/sitemap-priority.xml')
+          assert len(sm)==99 and len(priority)==33
+          def audit(url):
+              try:
+                  r=get(url);s=BeautifulSoup(r.content,'html.parser')
+                  canon=[x.get('href') for x in s.select('link[rel="canonical"]')]
+                  schema=s.select('script[type="application/ld+json"]')
+                  invalid=0
+                  for x in schema:
+                      try:json.loads(x.get_text())
+                      except:invalid+=1
+                  hrefs=[x.get('href','') for x in s.select('a[href]')]
+                  wa=[h for h in hrefs if 'wa.me/' in h or 'api.whatsapp.com/' in h or h.startswith('whatsapp:')]
+                  tel=[h for h in hrefs if h.startswith('tel:')]
+                  mail=[h for h in hrefs if h.startswith('mailto:')]
+                  forms=[{'action':f.get('action'),'method':f.get('method','get')} for f in s.find_all('form')]
+                  images=[urljoin(url,x.get('src')) for x in s.select('img[src]') if not x.get('src').startswith('data:')]
+                  robots=[x.get('content','') for x in s.select('meta[name="robots"],meta[name="googlebot"]')]+[r.headers.get('X-Robots-Tag','')]
+                  return {'url':url,'http':r.status_code,'final':r.url,'canonical':canon,'title':s.title.get_text(strip=True) if s.title else '', 'lang':s.html.get('lang') if s.html else '', 'h1':len(s.select('h1')),'schema':len(schema),'invalid_schema':invalid,'noindex':any('noindex' in x.lower() for x in robots),'wa_count':len(wa),'wa_wrong':[h for h in wa if '34613756211' not in h],'tel_wrong':[h for h in tel if re.sub(r'[^0-9]','',h)!='34613756211'],'email_wrong':[h for h in mail if not h.lower().startswith('mailto:info@ibizaprivatedrivers.com')],'tel_count':len(tel),'email_count':len(mail),'forms':forms,'images':images,'missing_alt':len(s.select('img:not([alt])')),'bad_font':'Cormorant+Garamond:wght;500;600' in r.text}
+              except Exception as e:return {'url':url,'error':str(e)}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:rows=list(pool.map(audit,sm))
+          ok=[x for x in rows if 'error' not in x]
+          failures=[x for x in rows if 'error' in x or x['http']!=200 or x['canonical']!=[x['url']] or x['noindex'] or not x['title'] or x['invalid_schema'] or x['bad_font']]
+          resources=sorted(set(u for x in ok for u in x['images'] if urlparse(u).hostname=='ibizaprivatedrivers.com'))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:img_results=list(pool.map(lambda u:{'url':u,'http':get(u).status_code},resources))
+          files={p:{'http':r.status_code,'bytes':len(r.content)} for p in ['/robots.txt','/llms.txt','/llms-full.txt','/sitemap.xml','/sitemap-priority.xml','/analytics.js'] for r in [get(base+p)]}
+          bottext=get(base+'/robots.txt').text
+          summary={'pages':len(rows),'http200':sum(x['http']==200 for x in ok),'selfcanonical':sum(x['canonical']==[x['url']] for x in ok),'indexable_no_noindex':sum(not x['noindex'] for x in ok),'schema_pages':sum(x['schema']>0 for x in ok),'jsonld_blocks':sum(x['schema'] for x in ok),'invalid_schema':sum(x['invalid_schema'] for x in ok),'bad_fonts':sum(x['bad_font'] for x in ok),'wa_pages':sum(x['wa_count']>0 for x in ok),'tel_pages':sum(x['tel_count']>0 for x in ok),'email_pages':sum(x['email_count']>0 for x in ok),'unexpected_contact_destinations':[{'url':x['url'],'wa':x['wa_wrong'],'tel':x['tel_wrong'],'email':x['email_wrong']} for x in ok if x['wa_wrong'] or x['tel_wrong'] or x['email_wrong']],'forms':[{'url':x['url'],'forms':x['forms']} for x in ok if x['forms']],'images':img_results,'missing_alt':sum(x['missing_alt'] for x in ok),'priority_matches':all(sm.get(u)==d for u,d in priority.items()),'lastmod_invalid':[u for u,d in sm.items() if not d or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',d) or d>'2026-11-28'],'ai_files':files,'robots':bottext,'failures':failures}
+          print('PUBLIC_AUDIT '+json.dumps(summary,ensure_ascii=False),flush=True)
+          Path('/tmp/ipd-final-audit/public.json').write_text(json.dumps({'summary':summary,'rows':rows},ensure_ascii=False,indent=2))
+          PY
+      - name: Browser mobile and isolated conversion event tests
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          import json
+          from pathlib import Path
+          base='https://ibizaprivatedrivers.com'
+          pages=['/','/conductor-privado-ibiza/','/fr/','/de/','/ar/','/airport-transfers/','/chauffeur-service/','/contact/']
+          layout=[];conversion=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for path in pages:
+                  for width in [320,390,1440]:
+                      ctx=browser.new_context(viewport={'width':width,'height':900})
+                      ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith((base,'https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+                      page=ctx.new_page()
+                      page.goto(base+path,wait_until='load',timeout=30000)
+                      page.evaluate('document.fonts.ready')
+                      state=page.evaluate("""()=>{const h=document.querySelector('h1');return {lang:document.documentElement.lang,overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),headingOverflow:h?Math.max(0,h.scrollWidth-h.clientWidth):null,wa:[...document.querySelectorAll('a[href*="wa.me/"]')].filter(a=>a.getBoundingClientRect().width>0).length,banner:!!document.querySelector('#ipd-consent')}}""")
+                      state.update(path=path,width=width);layout.append(state)
+                      ctx.close()
+              for path in pages[:5]+['/contact/']:
+                  for choice in ['denied','granted']:
+                      ctx=browser.new_context(viewport={'width':390,'height':900})
+                      # Block all external requests, so no actual contact or Analytics data leaves the test.
+                      ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(base) else r.abort())
+                      page=ctx.new_page();page.goto(base+path,wait_until='load',timeout=30000)
+                      result=page.evaluate("""(choice)=>{const calls=[];window.gtag=(...args)=>calls.push(args);localStorage.setItem('ipd_google_consent_v1',choice);const links=[...document.querySelectorAll('a[href]')].filter(a=>/wa\.me\/|^tel:|^mailto:/.test(a.getAttribute('href')));document.addEventListener('click',e=>e.preventDefault(),{once:false});for(const type of ['whatsapp','phone','email']){const a=links.find(a=>type==='whatsapp'?a.href.includes('wa.me/'):type==='phone'?a.href.startsWith('tel:'):a.href.startsWith('mailto:'));if(a)a.click();}return {available:{whatsapp:links.some(a=>a.href.includes('wa.me/')),phone:links.some(a=>a.href.startsWith('tel:')),email:links.some(a=>a.href.startsWith('mailto:'))},events:calls.filter(x=>x[0]==='event').map(x=>({name:x[1],lead_type:x[2]?.lead_type,service_intent:x[2]?.service_intent})),banner:!!document.getElementById('ipd-consent')}}""",choice)
+                      result.update(path=path,choice=choice);conversion.append(result);ctx.close()
+              browser.close()
+          print('MOBILE_AUDIT '+json.dumps(layout,ensure_ascii=False),flush=True)
+          print('CONVERSION_AUDIT '+json.dumps(conversion,ensure_ascii=False),flush=True)
+          Path('/tmp/ipd-final-audit/browser.json').write_text(json.dumps({'layout':layout,'conversion':conversion},ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-public-audit
+          path: /tmp/ipd-final-audit/
+  lighthouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Lab test of home and localized pages
+        run: |
+          mkdir -p /tmp/ipd-final-lh
+          npm install --prefix /tmp/ipd-lh --no-audit --no-fund lighthouse
+          CHROME_PATH=$(command -v google-chrome || command -v chromium)
+          export CHROME_PATH
+          for entry in home:/ airport:/airport-transfers/ chauffeur:/chauffeur-service/ fr:/fr/ de:/de/ ar:/ar/ es:/conductor-privado-ibiza/; do
+            name=${entry%%:*}
+            path=${entry#*:}
+            /tmp/ipd-lh/node_modules/.bin/lighthouse "https://ibizaprivatedrivers.com$path" --quiet --output=json --output-path="/tmp/ipd-final-lh/$name-mobile.json" --chrome-flags="--headless --no-sandbox" --only-categories=performance,seo,accessibility || true
+          done
+          python - <<'PY'
+          import json,pathlib
+          for f in pathlib.Path('/tmp/ipd-final-lh').glob('*.json'):
+              d=json.loads(f.read_text());a=d.get('audits',{})
+              print('LIGHTHOUSE '+json.dumps({'file':f.name,'scores':{k:v.get('score') for k,v in d.get('categories',{}).items()},'metrics':{k:a.get(k,{}).get('numericValue') for k in ['largest-contentful-paint','cumulative-layout-shift','total-blocking-time']},'runtimeError':d.get('runtimeError')}),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-lighthouse-lab
+          path: /tmp/ipd-final-lh/
