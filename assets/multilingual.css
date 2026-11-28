@@ -11,3 +11,6 @@ html[dir="rtl"] .hero-inner,html[dir="rtl"] .wrap,html[dir="rtl"] footer{directi
 html[dir="rtl"] .eyebrow{letter-spacing:0}
 html[dir="rtl"] .faq summary{padding-left:2rem;padding-right:0}
 html[dir="rtl"] bdi{direction:ltr;unicode-bidi:isolate}
+
+/* Keep the Arabic skip link keyboard-accessible without extending the RTL scroll area. */
+html[dir="rtl"] .skip:not(:focus){left:0;top:0;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
