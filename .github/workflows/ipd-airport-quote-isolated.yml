@@ -1,0 +1,55 @@
+name: Isolated airport quote verification
+on:
+  push:
+    branches: [qa/airport-quote-isolated-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          import json,urllib.parse
+          base='https://ibizaprivatedrivers.com'
+          results=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for choice in ['denied','granted']:
+                  for journey in ['Airport arrival','Airport departure']:
+                      ctx=browser.new_context()
+                      ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(base) else r.abort())
+                      page=ctx.new_page()
+                      page.goto(base+'/airport-transfers/',wait_until='load')
+                      page.evaluate("""(choice)=>{localStorage.setItem('ipd_google_consent_v1',choice);window.__auditEvents=[];window.__auditDestinations=[];window.gtag=(...args)=>window.__auditEvents.push(args);const original=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href.includes('wa.me/')){window.__auditDestinations.push(this.href);return;}return original.call(this);};}""",choice)
+                      page.locator('input[name="journey"][value="'+journey+'"]').check()
+                      page.locator('#ipd-quote-date').fill('2027-06-15')
+                      page.locator('#ipd-quote-time').fill('13:30')
+                      page.locator('#ipd-quote-flight').fill('TEST000')
+                      page.locator('#ipd-quote-passengers').fill('4')
+                      if journey=='Airport arrival':page.locator('#ipd-quote-destination').fill('TEST destination')
+                      else:page.locator('#ipd-quote-pickup').fill('TEST pickup')
+                      page.locator('#ipd-quote-luggage').select_option(label='3–4 bags')
+                      page.evaluate("document.getElementById('ipd-airport-quote-form').requestSubmit()")
+                      state=page.evaluate("""()=>({destinations:window.__auditDestinations,events:window.__auditEvents.filter(x=>x[0]==='event'),fallback:document.getElementById('ipd-quote-fallback').href,visible:!document.getElementById('ipd-quote-fallback').hidden})""")
+                      assert len(state['destinations'])==1 and state['visible']
+                      parsed=urllib.parse.urlparse(state['destinations'][0])
+                      msg=urllib.parse.parse_qs(parsed.query)['text'][0]
+                      assert parsed.hostname=='wa.me' and parsed.path=='/34613756211'
+                      assert journey in msg and 'TEST000' in msg and 'Passengers: 4' in msg and 'Ibiza Airport (IBZ)' in msg
+                      assert state['fallback']==state['destinations'][0]
+                      names=[e[1] for e in state['events']]
+                      assert names==(['airport_quote_whatsapp_open'] if choice=='granted' else []),names
+                      assert all('TEST000' not in str(e) for e in state['events'])
+                      results.append({'journey':journey,'consent':choice,'message_prepared':True,'fallback':True,'events':names})
+                      ctx.close()
+              browser.close()
+          print('FORM_AUDIT '+json.dumps(results),flush=True)
+          PY
