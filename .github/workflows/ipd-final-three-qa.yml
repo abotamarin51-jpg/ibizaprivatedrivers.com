@@ -1,0 +1,144 @@
+name: Final font, Spanish consent and sitemap validation
+on:
+  push:
+    branches: [qa/final-three-fixes-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.1'
+      - name: Build before and after in same checkout
+        env:
+          JEKYLL_ENV: production
+          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git worktree add --detach /tmp/ipd-final-base 6f3ea29af49e9fac9cf4379b94c330f437ecb40c
+          printf 'source "https://rubygems.org"\ngem "github-pages", group: :jekyll_plugins\n' > /tmp/Gemfile
+          export BUNDLE_GEMFILE=/tmp/Gemfile
+          bundle install --jobs 4 --retry 2
+          printf 'theme: jekyll-theme-primer\nurl: https://ibizaprivatedrivers.com\ntitle: ibizaprivatedrivers.com\nrepository: abotamarin51-jpg/ibizaprivatedrivers.com\n' > /tmp/ipd-test-config.yml
+          (cd /tmp/ipd-final-base && bundle exec jekyll build --destination /tmp/ipd-before --config /tmp/ipd-test-config.yml)
+          (cd /tmp/ipd-final-base && git diff --name-only 6f3ea29af49e9fac9cf4379b94c330f437ecb40c adae899ffef6a5b6bdc24b7470abe10d70813033 | while IFS= read -r path; do git show "adae899ffef6a5b6bdc24b7470abe10d70813033:$path" > "$path"; done)
+          (cd /tmp/ipd-final-base && git show cb7b6e8c0120bf97659bf2cc51ff3f8ee8a9e840:_layouts/ipd-spanish.html > _layouts/ipd-spanish.html && git show 6151c78b1e82ed47a89ea6db0edae684a58a770e:sitemap.xml > sitemap.xml && git show 6151c78b1e82ed47a89ea6db0edae684a58a770e:sitemap-priority.xml > sitemap-priority.xml)
+          (cd /tmp/ipd-final-base && bundle exec jekyll build --destination /tmp/ipd-after --config /tmp/ipd-test-config.yml)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and generated SEO checks
+        run: |
+          pip install beautifulsoup4 playwright
+          python - <<'PY'
+          import json,subprocess,xml.etree.ElementTree as ET
+          from pathlib import Path
+          from bs4 import BeautifulSoup
+          a=Path('/tmp/ipd-before');b=Path('/tmp/ipd-after')
+          old=b'https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght;500;600&amp;family=Manrope:wght;400;500;600&amp;display=swap'
+          new=old.replace(b'wght;',b'wght@')
+          paths=subprocess.check_output(['git','diff','--name-only','6f3ea29af49e9fac9cf4379b94c330f437ecb40c','adae899ffef6a5b6bdc24b7470abe10d70813033'],text=True).splitlines()
+          assert len(paths)==23
+          for p in paths:
+              x=(a/p).read_bytes();y=(b/p).read_bytes()
+              assert x.count(old)==1 and y==x.replace(old,new),p
+          for p in ['index.html','robots.txt','analytics.js','assets/multilingual.css','airport-transfers/index.html','chauffeur-service/index.html']:
+              assert (a/p).read_bytes()==(b/p).read_bytes(),p
+          def sitemap(root,p):
+              return [(next(c.text for c in e if c.tag.rsplit('}',1)[-1]=='loc'),next(c.text for c in e if c.tag.rsplit('}',1)[-1]=='lastmod')) for e in ET.parse(root/p).getroot() if e.tag.rsplit('}',1)[-1]=='url']
+          expected=['/ar/airport-transfer-ibiza/','/de/flughafentransfer-ibiza/','/ar/','/de/','/fr/','/private-driver-7pines-resort-ibiza/','/private-driver-amnesia-ibiza/','/private-driver-dc10-ibiza/','/private-driver-destino-five-ibiza/','/private-driver-ibiza-gran-hotel/','/private-driver-nobu-hotel-ibiza/','/private-driver-standard-ibiza/']
+          expected={'https://ibizaprivatedrivers.com'+p for p in expected}
+          for p,n,count in [('sitemap.xml',99,12),('sitemap-priority.xml',33,6)]:
+              before=sitemap(a,p);after=sitemap(b,p)
+              assert len(before)==len(after)==n
+              assert after==[(u,'2026-11-28' if u in expected else d) for u,d in before]
+              assert sum(x!=y for x,y in zip(before,after))==count
+          sm=dict(sitemap(b,'sitemap.xml'))
+          assert all(sm[u]==d for u,d in sitemap(b,'sitemap-priority.xml'))
+          for u in sm:
+              from urllib.parse import urlparse
+              p=urlparse(u).path.lstrip('/')
+              f=b/p
+              if f.is_dir():f=f/'index.html'
+              assert f.is_file(),u
+              assert old not in f.read_bytes(),u
+          es='conductor-privado-ibiza/index.html'
+          x=BeautifulSoup((a/es).read_text(),'html.parser');y=BeautifulSoup((b/es).read_text(),'html.parser')
+          assert x.body.decode()==y.body.decode()
+          for selector in ['title','link[rel=canonical]','meta[name=description]','meta[property]','script[type="application/ld+json"]','h1','a[href]']:
+              assert [str(t) for t in x.select(selector)]==[str(t) for t in y.select(selector)],selector
+          assert x.html['lang']==y.html['lang']=='es'
+          assert len(y.select('script[src="/analytics.js"]'))==1
+          print('STATIC_QA '+json.dumps({'font_files':len(paths),'sitemap_urls':len(sm),'remaining_bad_font_urls':0,'updated_main_dates':12,'updated_priority_dates':6,'spanish_seo_unchanged':True,'protected_files_unchanged':True}),flush=True)
+          PY
+      - name: Browser layout and isolated consent simulation
+        run: |
+          python -m playwright install --with-deps chromium
+          mkdir -p /tmp/ipd-final-three
+          python - <<'PY'
+          from pathlib import Path
+          import threading,functools,json,subprocess
+          from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          roots=[Path('/tmp/ipd-before'),Path('/tmp/ipd-after')]
+          paths=subprocess.check_output(['git','diff','--name-only','6f3ea29af49e9fac9cf4379b94c330f437ecb40c','adae899ffef6a5b6bdc24b7470abe10d70813033'],text=True).splitlines()
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*a):pass
+          servers=[]
+          for root in roots:
+              s=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(root)))
+              threading.Thread(target=s.serve_forever,daemon=True).start();servers.append(s)
+          findings=[];count=0;consent=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              contexts=[browser.new_context(),browser.new_context()]
+              for ctx in contexts:
+                  ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(('http://127.0.0.1:','https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+              for i,path in enumerate(paths+['conductor-privado-ibiza/index.html']):
+                  for width in [320,390,1440]:
+                      pair=[]
+                      for n,s in enumerate(servers):
+                          page=contexts[n].new_page();page.set_viewport_size({'width':width,'height':900})
+                          page.goto(f'http://127.0.0.1:{s.server_port}/{path}',wait_until='load',timeout=30000)
+                          page.evaluate('document.fonts.ready')
+                          state=page.evaluate("""()=>({overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),heading:document.querySelector('h1')?.innerText,title:document.title,canonical:document.querySelector('link[rel=canonical]')?.href,lang:document.documentElement.lang,fonts:[...document.fonts].map(x=>({family:x.family,status:x.status}))})""")
+                          if n==1 and i<len(paths):
+                              page.evaluate("""async()=>{await Promise.all([document.fonts.load('500 20px "Cormorant Garamond"'),document.fonts.load('400 16px Manrope')])}""")
+                              state['loaded']=page.evaluate("""()=>[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family)""")
+                          if i in [0,1,7,9,23] and width in [390,1440]:page.screenshot(path=f'/tmp/ipd-final-three/{i}-{width}-{n}.png')
+                          pair.append(state);page.close()
+                      a,b=pair;count+=1
+                      if any(a[k]!=b[k] for k in ['heading','title','canonical','lang']):findings.append({'path':path,'width':width,'issue':'SEO mismatch'})
+                      if b['overflow']>a['overflow']+1:findings.append({'path':path,'width':width,'issue':'new overflow','before':a['overflow'],'after':b['overflow']})
+                      if i<len(paths) and not all(any(name in f for f in b['loaded']) for name in ['Cormorant Garamond','Manrope']):findings.append({'path':path,'width':width,'issue':'font missing'})
+              for choice in ['denied','granted']:
+                  ctx=browser.new_context(viewport={'width':390,'height':900})
+                  ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith('http://127.0.0.1:') else r.abort())
+                  page=ctx.new_page()
+                  page.goto(f'http://127.0.0.1:{servers[1].server_port}/conductor-privado-ibiza/',wait_until='load')
+                  page.evaluate("""()=>{window.__auditEvents=[];window.gtag=(...args)=>window.__auditEvents.push(args);document.addEventListener('click',e=>{if(e.target.closest('a[href*="wa.me/"]'))e.preventDefault()});}""")
+                  assert page.locator('#ipd-consent').is_visible()
+                  page.locator('#ipd-consent button[data-consent="'+choice+'"]').click()
+                  page.evaluate("""()=>document.querySelector('a[href*="wa.me/"]').click()""")
+                  r=page.evaluate("""()=>({choice:localStorage.getItem('ipd_google_consent_v1'),events:window.__auditEvents.filter(x=>x[0]==='event').map(x=>x[1]),clicks:window.__auditEvents.filter(x=>x[1]==='whatsapp_click').map(x=>({intent:x[2].service_intent,type:x[2].lead_type})),banner:!!document.getElementById('ipd-consent')})""")
+                  assert r['choice']==choice and not r['banner']
+                  assert r['clicks']==([{'intent':'private_driver','type':'whatsapp'}] if choice=='granted' else []),r
+                  consent.append(r);ctx.close()
+              browser.close()
+          result={'comparisons':count,'findings':findings,'consent':consent}
+          Path('/tmp/ipd-final-three/result.json').write_text(json.dumps(result,indent=2))
+          print('BROWSER_QA '+json.dumps(result,ensure_ascii=False),flush=True)
+          assert not findings,findings
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-three-qa
+          path: /tmp/ipd-final-three/
