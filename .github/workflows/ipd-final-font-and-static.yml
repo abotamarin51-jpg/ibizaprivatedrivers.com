@@ -1,0 +1,146 @@
+name: Final font and static SEO validation
+on:
+  push:
+    branches: [qa/font-final-jekyll-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.1'
+      - name: Build exact baseline and candidate using Jekyll
+        env:
+          JEKYLL_ENV: production
+          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git worktree add --detach /tmp/ipd-base c25d36ad6f0f9118e6d5888cdf640060eeeb9052
+          git worktree add --detach /tmp/ipd-cand 562c5ce046fca076457e885ea5f1639dbd7bb21b
+          cp /tmp/ipd-base/186fb17216944c8aab8c89be4e539da4.txt /tmp/ipd-cand/
+          printf 'source "https://rubygems.org"\ngem "github-pages", group: :jekyll_plugins\n' > /tmp/Gemfile
+          export BUNDLE_GEMFILE=/tmp/Gemfile
+          bundle install --jobs 4 --retry 2
+          printf 'theme: jekyll-theme-primer\nurl: https://ibizaprivatedrivers.com\ntitle: ibizaprivatedrivers.com\nrepository: abotamarin51-jpg/ibizaprivatedrivers.com\n' > /tmp/ipd-test-config.yml
+          (cd /tmp/ipd-base && bundle exec jekyll build --destination /tmp/ipd-base-out --config /tmp/ipd-test-config.yml)
+          (cd /tmp/ipd-cand && bundle exec jekyll build --destination /tmp/ipd-cand-out --config /tmp/ipd-test-config.yml)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify generated pages, sitemap, JSON-LD and local resources
+        run: |
+          pip install beautifulsoup4 playwright
+          mkdir -p /tmp/ipd-final
+          python - <<'PY'
+          from pathlib import Path
+          import json,subprocess,xml.etree.ElementTree as ET
+          from urllib.parse import urlparse,urljoin,unquote
+          from bs4 import BeautifulSoup
+          a=Path('/tmp/ipd-base-out');b=Path('/tmp/ipd-cand-out')
+          old=b'https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght;500;600&amp;family=Manrope:wght;400;500;600&amp;display=swap'
+          new=old.replace(b'wght;',b'wght@')
+          paths=subprocess.check_output(['git','diff','--name-only','249db45ba9c1047dfdc5b73d7036a1ed5ace353a','562c5ce046fca076457e885ea5f1639dbd7bb21b'],text=True).splitlines()
+          assert len(paths)==76
+          for p in paths:
+              orig=(a/p).read_bytes(); updated=(b/p).read_bytes()
+              assert orig.count(old)==1 and updated==orig.replace(old,new),p
+          for p in ['index.html','sitemap.xml','robots.txt','sitemap-priority.xml','conductor-privado-ibiza/index.html']:
+              assert (a/p).read_bytes()==(b/p).read_bytes(),p
+          print('Generated 76-page comparison passed; protected home, sitemap, robots and Spanish page unchanged',flush=True)
+          urls=[x.text for x in ET.parse(a/'sitemap.xml').getroot().iter() if x.tag.rsplit('}',1)[-1]=='loc']
+          assert len(urls)==99 and len(set(urls))==99, len(urls)
+          missing=[]; bad=[]; no_schema=[]; schema_pages=0; blocks=0; images=set(); missing_images=[]; alt_missing=[]; missing_resources=[]; refs=set(); types={}
+          for url in urls:
+              path=unquote(urlparse(url).path).lstrip('/')
+              file=a/path
+              if file.is_dir():file=file/'index.html'
+              if not file.is_file():missing.append(url);continue
+              soup=BeautifulSoup(file.read_text(),'html.parser')
+              tags=soup.find_all('script',type='application/ld+json')
+              if tags:schema_pages+=1
+              else:no_schema.append(url)
+              for tag in tags:
+                  blocks+=1
+                  try:
+                      obj=json.loads(tag.get_text())
+                      def walk(x):
+                          if isinstance(x,dict):
+                              if '@type' in x:
+                                  t=x['@type']
+                                  for v in t if isinstance(t,list) else [t]:types[v]=types.get(v,0)+1
+                              for v in x.values():walk(v)
+                          elif isinstance(x,list):
+                              for v in x:walk(v)
+                      walk(obj)
+                  except Exception as e:bad.append({'url':url,'error':str(e)})
+              for im in soup.find_all('img'):
+                  if not im.has_attr('alt'):alt_missing.append({'page':url,'src':im.get('src')})
+              resources=[]
+              for tag in soup.find_all(['img','source']):
+                  for ref in [tag.get('src','')]+[x.strip().split()[0] for x in tag.get('srcset','').split(',') if x.strip() and not x.strip().startswith('data:')]:
+                      resources.append((ref,True))
+              for tag in soup.find_all('script',src=True):resources.append((tag['src'],False))
+              for tag in soup.find_all('link',href=True):
+                  if any(r in tag.get('rel',[]) for r in ['stylesheet','icon','apple-touch-icon']):resources.append((tag['href'],False))
+              for ref,is_img in resources:
+                  if not ref or ref.startswith(('data:','{{','#')):continue
+                  u=urlparse(urljoin(url,ref))
+                  if u.hostname not in ['ibizaprivatedrivers.com','www.ibizaprivatedrivers.com']:continue
+                  p=unquote(u.path).lstrip('/')
+                  refs.add(p)
+                  if is_img:images.add(p)
+                  if not (a/p).is_file():
+                      (missing_images if is_img else missing_resources).append({'page':url,'resource':p})
+          result={'sitemap_urls':len(urls),'missing_generated_pages':missing,'schema_pages':schema_pages,'jsonld_blocks':blocks,'invalid_jsonld':bad,'pages_without_jsonld':no_schema,'schema_types':types,'unique_image_references':len(images),'missing_images':missing_images,'img_without_alt':alt_missing,'unique_local_resources':len(refs),'missing_other_resources':missing_resources}
+          Path('/tmp/ipd-final/static.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,ensure_ascii=False),flush=True)
+          PY
+      - name: Compare sample visual rendering from generated HTML
+        run: |
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          from pathlib import Path
+          import threading,functools,json
+          from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          roots=[Path('/tmp/ipd-base-out'),Path('/tmp/ipd-cand-out')]
+          pages=['de/','fr/','ar/','private-driver-nobu-hotel-ibiza/','services/private-driver-ibiza.html','villa-transfers/']
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*a):pass
+          servers=[]
+          for root in roots:
+              s=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(root)))
+              threading.Thread(target=s.serve_forever,daemon=True).start();servers.append(s)
+          result=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for i,path in enumerate(pages):
+                  for w in [390,1440]:
+                      pair=[]
+                      for n,s in enumerate(servers):
+                          page=browser.new_page(viewport={'width':w,'height':900})
+                          page.route('**/*',lambda r:r.continue_() if r.request.url.startswith(('http://127.0.0.1:','https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+                          page.goto(f'http://127.0.0.1:{s.server_port}/{path}',wait_until='load')
+                          page.evaluate('document.fonts.ready')
+                          state=page.evaluate("""()=>({heading:document.querySelector('h1')?.innerText,title:document.title,links:document.querySelectorAll('a[href]').length,dir:document.documentElement.dir,overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),fonts:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family)})""")
+                          page.screenshot(path=f'/tmp/ipd-final/sample-{i}-{w}-{n}.png')
+                          pair.append(state);page.close()
+                      a,b=pair
+                      assert all(a[k]==b[k] for k in ['heading','title','links','dir']) and b['overflow']<=a['overflow']+1,(path,w,pair)
+                      result.append({'page':path,'width':w,'before':a,'after':b})
+              browser.close()
+          print(json.dumps(result,ensure_ascii=False),flush=True)
+          Path('/tmp/ipd-final/visual.json').write_text(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: font-final-validation
+          path: /tmp/ipd-final/
