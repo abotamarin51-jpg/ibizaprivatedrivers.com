@@ -1,0 +1,86 @@
+name: Font URL pilot QA
+on:
+  push:
+    branches: [qa/font-pilot-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Confirm HTTP response and run browser checks
+        run: |
+          set -eu
+          bad='https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght;500;600&family=Manrope:wght;400;500;600&display=swap'
+          good='https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600&display=swap'
+          bad_status=$(curl -sSL -o /tmp/bad.css -w '%{http_code}' "$bad")
+          good_status=$(curl -sSL -o /tmp/good.css -w '%{http_code}' "$good")
+          echo "Old URL: $bad_status; corrected URL: $good_status"
+          test "$bad_status" = 400
+          test "$good_status" = 200
+          grep -q 'Cormorant Garamond' /tmp/good.css
+          grep -q 'Manrope' /tmp/good.css
+          git worktree add --detach /tmp/ipd-font-baseline 7648bb85471c51651bce201cda181bb676d06d1f
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          mkdir -p /tmp/ipd-font-qa
+          python - <<'PY'
+          from pathlib import Path
+          import threading, functools, json
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          files=['contact/','fr/guides/chauffeur-prive-ibiza-2026/','de/guides/privatchauffeur-ibiza-2026/','ar/guides/private-chauffeur-ibiza-2026/']
+          old='https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght;500;600&amp;family=Manrope:wght;400;500;600&amp;display=swap'
+          new=old.replace('wght;','wght@')
+          base=Path('/tmp/ipd-font-baseline')
+          candidate=Path.cwd()
+          for f in files:
+              a=(base/f/'index.html').read_bytes()
+              b=(candidate/f/'index.html').read_bytes()
+              assert a.count(old.encode())==1
+              assert b==a.replace(old.encode(),new.encode()), f
+          print('Exact HTML comparison passed for all four pages')
+          servers=[]
+          for root in [base,candidate]:
+              s=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(SimpleHTTPRequestHandler,directory=str(root)))
+              threading.Thread(target=s.serve_forever,daemon=True).start()
+              servers.append(s)
+          failures=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for i,f in enumerate(files):
+                  for width in [320,390,768,1440]:
+                      results=[]
+                      for n,s in enumerate(servers):
+                          page=browser.new_page(viewport={'width':width,'height':900})
+                          page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(('http://127.0.0.1:','https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+                          page.goto(f'http://127.0.0.1:{s.server_port}/{f}',wait_until='load',timeout=30000)
+                          page.evaluate('document.fonts.ready')
+                          if n==1:
+                              page.evaluate("""async () => { await Promise.all([document.fonts.load('500 20px "Cormorant Garamond"'),document.fonts.load('400 16px Manrope')]); }""")
+                          result=page.evaluate("""() => ({overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),lang:document.documentElement.lang,dir:document.documentElement.dir,heading:document.querySelector('h1')?.innerText,fonts:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),ctas:document.querySelectorAll('a[href^="https://wa.me/"]').length})""")
+                          page.screenshot(path=f'/tmp/ipd-font-qa/{i}-{width}-{n}.png')
+                          results.append(result)
+                          page.close()
+                      a,b=results
+                      print(f,width,json.dumps(results,ensure_ascii=False))
+                      assert a['heading']==b['heading'] and a['lang']==b['lang'] and a['dir']==b['dir'] and a['ctas']==b['ctas'],f
+                      if b['overflow']>a['overflow']+1: failures.append((f,width,'new overflow',a['overflow'],b['overflow']))
+                      if not any('Cormorant Garamond' in x for x in b['fonts']) or not any('Manrope' in x for x in b['fonts']): failures.append((f,width,'font not loaded',b['fonts']))
+              browser.close()
+          print('FAILURES:',failures)
+          assert not failures,failures
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: font-pilot-qa
+          path: /tmp/ipd-font-qa/
