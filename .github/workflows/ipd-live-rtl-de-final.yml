@@ -1,0 +1,55 @@
+name: Live RTL and German final QA
+on:
+  push:
+    branches: [qa/live-rtl-de-final-20261128]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify live CSS and browser access
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          import urllib.request,time,json
+          from playwright.sync_api import sync_playwright
+          base='https://ibizaprivatedrivers.com'
+          de=['/de/','/de/privatchauffeur-ibiza/']
+          ar=['/ar/','/ar/airport-transfer-ibiza/','/ar/airport-transfer-ibiza-formentera/','/ar/airport-transfer-ibiza-playa-den-bossa/','/ar/airport-transfer-ibiza-san-antonio/','/ar/airport-transfer-ibiza-santa-eulalia/','/ar/airport-transfer-ibiza-town/','/ar/club-transfers-ibiza/','/ar/guides/ibiza-without-driving/','/ar/private-chauffeur-ibiza/','/ar/private-jet-transfer-ibiza/','/ar/villa-transfer-ibiza/','/ar/yacht-transfer-ibiza/']
+          def get(path):
+              req=urllib.request.Request(base+path+'?layout-final='+str(time.time_ns()),headers={'User-Agent':'Mozilla/5.0','Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=15) as r:
+                  return r.read().decode()
+          for _ in range(12):
+              if 'html[dir="rtl"] .skip:not(:focus)' in get('/assets/multilingual.css') and all('grid-template-columns:minmax(0,1fr)' in get(p) for p in de):break
+              time.sleep(5)
+          else:raise AssertionError('New CSS not publicly visible')
+          results=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              ctx=browser.new_context()
+              ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith((base,'https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+              for path in ar+de+['/','/fr/','/de/guides/privatchauffeur-ibiza-2026/']:
+                  for w in [320,390,1440]:
+                      page=ctx.new_page();page.set_viewport_size({'width':w,'height':900})
+                      resp=page.goto(base+path+'?layout-final='+str(time.time_ns()),wait_until='load',timeout=30000)
+                      page.evaluate('document.fonts.ready')
+                      state=page.evaluate("""()=>{const h=document.querySelector('h1');return {overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),headingOverflow:h?Math.max(0,h.scrollWidth-h.clientWidth):0,canonical:document.querySelector('link[rel=canonical]')?.getAttribute('href'),lang:document.documentElement.lang}}""")
+                      state.update(path=path,width=w,http=resp.status)
+                      if path in ar:
+                          page.keyboard.press('Tab')
+                          state['focus']=page.evaluate("""()=>{const e=document.activeElement,r=e.getBoundingClientRect();return e.classList.contains('skip')&&r.width>1&&r.height>1&&r.left>=0&&r.right<=innerWidth+1&&getComputedStyle(e).clipPath==='none'}""")
+                          page.keyboard.press('Enter')
+                          state['activated']=page.evaluate("""()=>location.hash===document.querySelector('.skip').getAttribute('href')&&!!document.getElementById(location.hash.slice(1))""")
+                      results.append(state);page.close()
+              browser.close()
+          failures=[x for x in results if x['http']!=200 or x['canonical']!=base+x['path'] or x['overflow']>1 or x['headingOverflow']>1 or (x['path'] in ar and not(x['focus'] and x['activated']))]
+          print(json.dumps({'pages':len(ar)+len(de)+3,'comparisons':len(results),'arabic_keyboard_tests':len(ar)*3,'failures':failures},ensure_ascii=False),flush=True)
+          assert not failures,failures
+          PY
