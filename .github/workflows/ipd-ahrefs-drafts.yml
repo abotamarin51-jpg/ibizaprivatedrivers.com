@@ -1,0 +1,161 @@
+name: Validate Ahrefs improvement drafts
+on:
+  push:
+    branches: [qa/ahrefs-drafts-20261130]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.1'
+      - name: Build base and proposed pages
+        env:
+          JEKYLL_ENV: production
+          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git worktree add --detach /tmp/ipd-ahrefs-base b1ac02a8dde053f435e115af94c9db5a8c9bdf6d
+          printf 'source "https://rubygems.org"\ngem "github-pages", group: :jekyll_plugins\n' > /tmp/Gemfile
+          export BUNDLE_GEMFILE=/tmp/Gemfile
+          bundle install --jobs 4 --retry 2
+          printf 'theme: jekyll-theme-primer\nurl: https://ibizaprivatedrivers.com\ntitle: ibizaprivatedrivers.com\nrepository: abotamarin51-jpg/ibizaprivatedrivers.com\n' > /tmp/ipd-test-config.yml
+          (cd /tmp/ipd-ahrefs-base && bundle exec jekyll build --destination /tmp/ipd-before --config /tmp/ipd-test-config.yml)
+          for commit in c6eaef2a5e65431d3ecf6a4be6f6974ac855cd9f 391ead2191a43d22caa402880bef7bfec9a8ec89 50d7489e0f837fde0893bd5293b2f118634dbc59; do
+            (cd /tmp/ipd-ahrefs-base && git diff --name-only b1ac02a8dde053f435e115af94c9db5a8c9bdf6d "$commit" | while IFS= read -r path; do git show "$commit:$path" > "$path"; done)
+          done
+          (cd /tmp/ipd-ahrefs-base && bundle exec jekyll build --destination /tmp/ipd-after --config /tmp/ipd-test-config.yml)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate exact SEO differences and image references
+        run: |
+          pip install beautifulsoup4 playwright
+          python - <<'PY'
+          from pathlib import Path
+          from bs4 import BeautifulSoup
+          import subprocess,json,xml.etree.ElementTree as ET
+          from urllib.parse import urlparse
+          a=Path('/tmp/ipd-before');b=Path('/tmp/ipd-after')
+          base='b1ac02a8dde053f435e115af94c9db5a8c9bdf6d'
+          commits=['c6eaef2a5e65431d3ecf6a4be6f6974ac855cd9f','391ead2191a43d22caa402880bef7bfec9a8ec89','50d7489e0f837fde0893bd5293b2f118634dbc59']
+          groups=[subprocess.check_output(['git','diff','--name-only',base,c],text=True).splitlines() for c in commits]
+          assert list(map(len,groups))==[3,3,23]
+          assert len(set(sum(groups,[])))==29
+          changed=set(sum(groups,[]));changed.remove('conductor-privado-ibiza.md');changed.add('conductor-privado-ibiza/index.html')
+          paths=[]
+          for e in ET.parse(a/'sitemap.xml').getroot():
+              if e.tag.rsplit('}',1)[-1]!='url':continue
+              u=next(c.text for c in e if c.tag.rsplit('}',1)[-1]=='loc')
+              p=urlparse(u).path.lstrip('/')
+              if not p or p.endswith('/'):p+='index.html'
+              paths.append(p)
+              if p not in changed:assert (a/p).read_bytes()==(b/p).read_bytes(),p
+          assert len(paths)==99
+          for p in ['index.html','robots.txt','sitemap.xml','sitemap-priority.xml','analytics.js','assets/multilingual.css']:
+              assert (a/p).read_bytes()==(b/p).read_bytes(),p
+          def soup(root,p):return BeautifulSoup((root/p).read_text(),'html.parser')
+          def tags(x,selector):return [str(t) for t in x.select(selector)]
+          def social(x):return {t.get('property') or t.get('name'):t.get('content') for t in x.select('meta[property^="og:"],meta[name^="twitter:"]')}
+          def schema(x):return [json.loads(t.string) for t in x.select('script[type="application/ld+json"]')]
+          def links(x):return tags(x,'a[href]')
+          added=0
+          for p in sorted(changed):
+              x,y=soup(a,p),soup(b,p)
+              for selector in ['title','meta[name=description]','meta[name=robots]','link[rel=canonical]','link[rel=alternate]','h1']:
+                  assert tags(x,selector)==tags(y,selector),(p,selector)
+              assert x.html.get('lang')==y.html.get('lang') and x.html.get('dir')==y.html.get('dir'),p
+              if p in groups[0]:
+                  sa,sb=schema(x),schema(y)
+                  org=sb[0]['@graph'][0]
+                  assert org['@id']=='https://ibizaprivatedrivers.com/#business'
+                  assert org['@type']==['Organization','LocalBusiness']
+                  assert org['legalName'] and org['sameAs']
+                  org['@type']='LocalBusiness';del org['legalName'];del org['sameAs']
+                  assert sa==sb and links(x)==links(y),p
+                  for z in [x,y]:
+                      for t in z.select('script[type="application/ld+json"]'):t.decompose()
+                  assert str(x)==str(y),p
+              elif p in groups[1]:
+                  assert schema(x)==schema(y) and social(x)==social(y),p
+                  more=[t for t in links(y) if t not in links(x)]
+                  assert len(more)==1 and len(links(y))==len(links(x))+1,p
+                  assert all(t in links(y) for t in links(x)),p
+                  added+=1
+                  href=BeautifulSoup(more[0],'html.parser').a['href']
+                  assert (b/href.lstrip('/')/'index.html').is_file(),href
+              else:
+                  old,new=social(x),social(y)
+                  for k,v in old.items():
+                      if p.endswith('conductor-privado-ibiza/index.html') and k=='twitter:card':continue
+                      assert new.get(k)==v,(p,k)
+                  for k in ['og:title','og:description','og:type','og:url','og:image','twitter:card']:
+                      assert new.get(k),(p,k)
+                  for k in ['og:image','twitter:image']:
+                      if k in new:
+                          u=urlparse(new[k]);assert u.netloc=='ibizaprivatedrivers.com' and (b/u.path.lstrip('/')).is_file(),(p,k,new[k])
+                  if p!='conductor-privado-ibiza/index.html':
+                      assert schema(x)==schema(y),p
+                      for k in ['twitter:title','twitter:description','twitter:image']:assert new.get(k),(p,k)
+                      for z in [x,y]:
+                          for t in z.select('meta[property^="og:"],meta[name^="twitter:"]'):t.decompose()
+                      assert str(x)==str(y),p
+                  else:
+                      sx,sy=schema(x),schema(y)
+                      assert len(sx)==len(sy)
+                      for o,n in zip(sx,sy):
+                          if 'image' not in o and 'image' in n:
+                              assert 'og-image.jpg' in json.dumps(n['image']);n.pop('image')
+                          assert o==n,(p,'generated schema')
+                      assert str(x.body)==str(y.body),p
+                  assert links(x)==links(y),p
+          print('STATIC_QA '+json.dumps({'sitemap_pages':99,'changed_pages':29,'schema_pages':3,'new_context_links':added,'social_pages':23,'protected_files_unchanged':True}),flush=True)
+          PY
+      - name: Browser smoke tests for new links
+        run: |
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          from pathlib import Path
+          import threading,functools,json
+          from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          roots=['/tmp/ipd-before','/tmp/ipd-after']
+          servers=[]
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*a):pass
+          for root in roots:
+              s=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=root))
+              threading.Thread(target=s.serve_forever,daemon=True).start();servers.append(s)
+          paths=['airport-transfers/index.html','services/private-driver-ibiza.html','chauffeur-service/index.html']
+          targets=['/blog/ibiza-airport-transfer-guide-2026/','/conductor-privado-ibiza/','/conductor-privado-ibiza/']
+          count=0
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              ctx=browser.new_context()
+              ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(('http://127.0.0.1:','https://fonts.googleapis.com/','https://fonts.gstatic.com/')) else r.abort())
+              for path,target in zip(paths,targets):
+                  for width in [320,390,1440]:
+                      pair=[]
+                      for n,s in enumerate(servers):
+                          page=ctx.new_page();page.set_viewport_size({'width':width,'height':900})
+                          page.goto(f'http://127.0.0.1:{s.server_port}/{path}',wait_until='load')
+                          page.evaluate('document.fonts.ready')
+                          pair.append(page.evaluate("""()=>({overflow:Math.max(0,document.documentElement.scrollWidth-innerWidth),heading:document.querySelector('h1')?.innerText,title:document.title})"""))
+                          if n==1:
+                              assert page.locator('a[href="'+target+'"]').count()==1
+                              assert page.locator('a[href="'+target+'"]').is_visible()
+                              resp=page.goto(f'http://127.0.0.1:{s.server_port}'+target,wait_until='domcontentloaded');assert resp.status==200
+                          page.close()
+                      assert pair[0]['heading']==pair[1]['heading'] and pair[0]['title']==pair[1]['title']
+                      assert pair[1]['overflow']<=pair[0]['overflow']+1,(path,width,pair)
+                      count+=1
+              browser.close()
+          print('BROWSER_QA '+json.dumps({'comparisons':count,'passed':count,'target_status':200}),flush=True)
+          PY
