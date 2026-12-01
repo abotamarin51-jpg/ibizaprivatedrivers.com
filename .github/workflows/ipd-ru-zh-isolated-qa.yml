@@ -102,7 +102,8 @@ jobs:
                       assert r.status==200
                       page.evaluate('document.fonts.ready')
                       assert page.locator('h1').is_visible()
-                      assert page.locator('.hero .button').is_visible()
+                      assert page.locator('.hero .button').count()==2
+                      assert all(button.is_visible() for button in page.locator('.hero .button').all())
                       assert page.locator('.langs a').count()==6
                       assert all(x.is_visible() for x in page.locator('.langs a').all())
                       measured=page.evaluate('''() => ({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,heading:document.querySelector("h1").getBoundingClientRect().width,images:[...document.images].map(x=>({loaded:x.complete&&x.naturalWidth>0,alt:!!x.alt}))})''')
