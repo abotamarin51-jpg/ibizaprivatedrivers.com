@@ -111,6 +111,19 @@ jobs:
           with sync_playwright() as p:
               for engine in ['chromium','firefox']:
                   browser=getattr(p,engine).launch()
+                  if engine == 'firefox':
+                      baseline = subprocess.check_output(['git', 'show', base + ':de/index.html'], text=True)
+                      for label in ('base', 'draft'):
+                          for width in (320, 390):
+                              probe = browser.new_page(viewport={'width': width, 'height': 740 if width == 320 else 844})
+                              probe.route('**/*', lambda route: route.continue_() if route.request.url.startswith(origin) else route.abort())
+                              if label == 'base':
+                                  probe.route(origin + '/de/', lambda route: route.fulfill(content_type='text/html', body=baseline))
+                              probe.add_init_script("localStorage.setItem('"+key+"','denied')")
+                              probe.goto(origin + '/de/', wait_until='networkidle')
+                              probe.evaluate('document.fonts.ready')
+                              print('GERMAN_LAYOUT', label, width, probe.evaluate("""() => ({scroll:document.documentElement.scrollWidth, elements:[...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1)).map(e => [e.tagName,e.className,e.textContent.trim().slice(0,30),Math.round(e.getBoundingClientRect().right),e.scrollWidth])})"""), flush=True)
+                              probe.close()
                   for loc in ['','fr','de','ar','ru','zh']:
                       for w,h in [(320,740),(390,844),(768,1024),(1440,900)]:
                           page=browser.new_page(viewport={'width':w,'height':h})
