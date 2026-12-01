@@ -1,0 +1,91 @@
+name: IndexNow after Pages deployment
+on:
+  deployment_status:
+permissions:
+  contents: read
+  deployments: read
+concurrency:
+  group: indexnow-pages
+  cancel-in-progress: false
+jobs:
+  notify:
+    if: github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'github-pages' && github.event.deployment.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.deployment.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate and notify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.request, urllib.error, xml.etree.ElementTree as ET
+          from urllib.parse import urlsplit
+          from pathlib import Path
+          host = 'ibizaprivatedrivers.com'
+          origin = 'https://' + host
+          key = 'e00d953b3fe84beea9150c75c62ef0ab'
+          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          sha = event['deployment']['sha']
+          assert subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip() == sha
+          assert Path(key + '.txt').read_text().strip() == key
+          def get(url):
+              with urllib.request.urlopen(url, timeout=30) as r:
+                  assert r.geturl() == url
+                  return r.read()
+          assert get(origin + '/' + key + '.txt').decode().strip() == key
+          def urls(data):
+              result = set()
+              for loc in ET.fromstring(data).findall('.//{*}loc'):
+                  u = loc.text.strip()
+                  p = urlsplit(u)
+                  assert p.scheme == 'https' and p.netloc == host and not p.query and not p.fragment
+                  result.add(u)
+              return result
+          current = urls(Path('sitemap.xml').read_bytes())
+          assert current == urls(get(origin + '/sitemap.xml'))
+          # Find the previous successful Pages deployment, not just the previous commit.
+          repo = os.environ['GITHUB_REPOSITORY']
+          def api(path):
+              return json.loads(subprocess.check_output(['gh','api',path]))
+          deployments = api('repos/' + repo + '/deployments?environment=github-pages&per_page=100')
+          previous = None
+          for d in deployments:
+              if d['id'] >= event['deployment']['id'] or d['ref'] != 'main':
+                  continue
+              statuses = api('repos/' + repo + '/deployments/' + str(d['id']) + '/statuses?per_page=100')
+              if any(s['state'] == 'success' for s in statuses):
+                  previous = d['sha']
+                  break
+          if previous:
+              old = urls(subprocess.check_output(['git','show',previous + ':sitemap.xml']))
+              changed = set(subprocess.check_output(['git','diff','--name-only',previous,sha], text=True).splitlines())
+              def file_for(u):
+                  p = urlsplit(u).path.lstrip('/')
+                  return p + 'index.html' if not p or p.endswith('/') else p
+              shared = any(p.startswith(('_layouts/','_includes/','assets/')) for p in changed)
+              candidates = (current if shared else {u for u in current if file_for(u) in changed}) | (current-old) | (old-current)
+          else:
+              candidates = current
+          # Never notify URLs that redirect or return unexpected status codes.
+          valid = []
+          for u in sorted(candidates):
+              try:
+                  with urllib.request.urlopen(u, timeout=20) as r:
+                      if u in current and r.status == 200 and r.geturl() == u:
+                          valid.append(u)
+              except urllib.error.HTTPError as e:
+                  if u not in current and e.code in (404,410) and e.geturl() == u:
+                      valid.append(u)
+          for start in range(0,len(valid),1000):
+              payload = json.dumps({'host':host,'key':key,'keyLocation':origin+'/'+key+'.txt','urlList':valid[start:start+1000]}).encode()
+              req = urllib.request.Request('https://api.indexnow.org/indexnow',data=payload,headers={'Content-Type':'application/json; charset=utf-8'})
+              with urllib.request.urlopen(req,timeout=30) as r:
+                  assert r.status in (200,202)
+                  print('IndexNow accepted batch:',r.status)
+          print('URLs submitted:',len(valid))
+          PY
