@@ -29,7 +29,7 @@ jobs:
           bundle install --jobs 4 --retry 2
           printf 'theme: jekyll-theme-primer\nurl: https://ibizaprivatedrivers.com\ntitle: ibizaprivatedrivers.com\nrepository: abotamarin51-jpg/ibizaprivatedrivers.com\n' > /tmp/ipd-test-config.yml
           (cd /tmp/ipd-ahrefs-base && bundle exec jekyll build --destination /tmp/ipd-before --config /tmp/ipd-test-config.yml)
-          for commit in c6eaef2a5e65431d3ecf6a4be6f6974ac855cd9f 391ead2191a43d22caa402880bef7bfec9a8ec89 50d7489e0f837fde0893bd5293b2f118634dbc59; do
+          for commit in c6eaef2a5e65431d3ecf6a4be6f6974ac855cd9f 92248b3d4dd1ed9c24f33c3d7fa1aaa3f3695ffe 50d7489e0f837fde0893bd5293b2f118634dbc59; do
             (cd /tmp/ipd-ahrefs-base && git diff --name-only b1ac02a8dde053f435e115af94c9db5a8c9bdf6d "$commit" | while IFS= read -r path; do git show "$commit:$path" > "$path"; done)
           done
           (cd /tmp/ipd-ahrefs-base && bundle exec jekyll build --destination /tmp/ipd-after --config /tmp/ipd-test-config.yml)
@@ -47,7 +47,7 @@ jobs:
           from urllib.parse import urlparse
           a=Path('/tmp/ipd-before');b=Path('/tmp/ipd-after')
           base='b1ac02a8dde053f435e115af94c9db5a8c9bdf6d'
-          commits=['c6eaef2a5e65431d3ecf6a4be6f6974ac855cd9f','391ead2191a43d22caa402880bef7bfec9a8ec89','50d7489e0f837fde0893bd5293b2f118634dbc59']
+          commits=['c6eaef2a5e65431d3ecf6a4be6f6974ac855cd9f','92248b3d4dd1ed9c24f33c3d7fa1aaa3f3695ffe','50d7489e0f837fde0893bd5293b2f118634dbc59']
           groups=[subprocess.check_output(['git','diff','--name-only',base,c],text=True).splitlines() for c in commits]
           assert list(map(len,groups))==[3,3,23]
           assert len(set(sum(groups,[])))==29
