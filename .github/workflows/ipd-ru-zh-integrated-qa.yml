@@ -106,7 +106,7 @@ jobs:
                       with urlopen(origin+urlparse(raw).path,timeout=10) as r: assert r.status==200,raw
           print('STATIC_QA',json.dumps({'changed_files':changed,'old_metadata_and_content_preserved':True,'hreflang_cluster':6,'sitemaps':counts,'built_sitemap_urls_200':len(all_urls),'business_identity':True}),flush=True)
           out=pathlib.Path('/tmp/ipd-ru-zh-integration');out.mkdir(exist_ok=True)
-          results=[]; consent=[]
+          results=[]; consent=[]; failures=[]
           key='ipd_google_consent_v1'
           with sync_playwright() as p:
               for engine in ['chromium','firefox']:
@@ -123,81 +123,98 @@ jobs:
                               probe.goto(origin + '/de/', wait_until='networkidle')
                               probe.evaluate('document.fonts.ready')
                               print('GERMAN_LAYOUT', label, width, probe.evaluate("""() => ({scroll:document.documentElement.scrollWidth, elements:[...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1)).map(e => [e.tagName,e.className,e.textContent.trim().slice(0,30),Math.round(e.getBoundingClientRect().right),e.scrollWidth])})"""), flush=True)
+                              if label == 'draft':
+                                  probe.add_style_tag(content='@media(max-width:520px){.hero{grid-template-columns:minmax(0,1fr)}.hero-inner{min-width:0}.hero h1{overflow-wrap:anywhere;hyphens:auto}}')
+                                  print('CSS_CANDIDATE_ONLY',width,probe.evaluate('document.documentElement.scrollWidth'),flush=True)
                               probe.close()
                   for loc in ['','fr','de','ar','ru','zh']:
                       for w,h in [(320,740),(390,844),(768,1024),(1440,900)]:
-                          page=browser.new_page(viewport={'width':w,'height':h})
-                          errors=[]; bad=[]
-                          page.on('pageerror',lambda e: errors.append(str(e)))
-                          page.on('response',lambda r: bad.append(r.url) if r.url.startswith(origin) and r.status>=400 else None)
-                          page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin) else route.fulfill(status=200,content_type='application/javascript',body='') if 'googletagmanager.com/gtag/js' in route.request.url else route.abort())
-                          page.add_init_script("localStorage.setItem('"+key+"','denied')")
-                          assert page.goto(origin+'/'+(loc+'/' if loc else ''),wait_until='networkidle').status==200
-                          page.evaluate('document.fonts.ready')
-                          selector='.ipd-lang-links a' if not loc else '.langs a'
-                          anchors=page.locator(selector).all()
-                          assert len(anchors)==6 and all(a.is_visible() for a in anchors),(engine,loc,w)
-                          for a in anchors:
-                              b=a.bounding_box()
-                              assert b and b['x']>=-1 and b['x']+b['width']<=w+1,(engine,loc,w,b)
-                          assert page.locator('h1').is_visible()
-                          m=page.evaluate('''() => ({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth})''')
-                          assert m['scroll']<=w+1,(engine,loc,w,m)
-                          if loc in ('ru','zh'):
-                              assert all(a.is_visible() for a in page.locator('.hero .button').all())
-                              page.locator('.faq summary').first.click()
-                              assert page.locator('.faq details').first.get_attribute('open') is not None
-                              page.locator('.faq summary').first.click()
-                              for im in page.locator('img').all(): im.scroll_into_view_if_needed()
-                              page.wait_for_function('Array.from(document.images).every(i=>i.complete&&i.naturalWidth>0)')
-                          page.evaluate('window.scrollTo(0,0)')
-                          if engine=='chromium': page.screenshot(path=str(out/f'{loc or "en"}-{w}.png'),full_page=True,animations='disabled')
-                          assert not errors and not bad,(engine,loc,w,errors,bad)
-                          results.append({'engine':engine,'locale':loc or 'en','width':w,'overflow':m['scroll']-w})
-                          page.close()
+                          page=None
+                          try:
+                              page=browser.new_page(viewport={'width':w,'height':h})
+                              errors=[]; bad=[]
+                              page.on('pageerror',lambda e: errors.append(str(e)))
+                              page.on('response',lambda r: bad.append(r.url) if r.url.startswith(origin) and r.status>=400 else None)
+                              page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin) else route.fulfill(status=200,content_type='application/javascript',body='') if 'googletagmanager.com/gtag/js' in route.request.url else route.abort())
+                              page.add_init_script("localStorage.setItem('"+key+"','denied')")
+                              assert page.goto(origin+'/'+(loc+'/' if loc else ''),wait_until='networkidle').status==200
+                              page.evaluate('document.fonts.ready')
+                              selector='.ipd-lang-links a' if not loc else '.langs a'
+                              anchors=page.locator(selector).all()
+                              assert len(anchors)==6 and all(a.is_visible() for a in anchors),(engine,loc,w)
+                              for a in anchors:
+                                  b=a.bounding_box()
+                                  assert b and b['x']>=-1 and b['x']+b['width']<=w+1,(engine,loc,w,b)
+                              assert page.locator('h1').is_visible()
+                              m=page.evaluate('''() => ({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth})''')
+                              assert m['scroll']<=w+1,(engine,loc,w,m)
+                              if loc in ('ru','zh'):
+                                  assert all(a.is_visible() for a in page.locator('.hero .button').all())
+                                  page.locator('.faq summary').first.click()
+                                  assert page.locator('.faq details').first.get_attribute('open') is not None
+                                  page.locator('.faq summary').first.click()
+                                  for im in page.locator('img').all(): im.scroll_into_view_if_needed()
+                                  page.wait_for_function('Array.from(document.images).every(i=>i.complete&&i.naturalWidth>0)')
+                              page.evaluate('window.scrollTo(0,0)')
+                              if engine=='chromium': page.screenshot(path=str(out/f'{loc or "en"}-{w}.png'),full_page=True,animations='disabled')
+                              assert not errors and not bad,(engine,loc,w,errors,bad)
+                              results.append({'engine':engine,'locale':loc or 'en','width':w,'overflow':m['scroll']-w})
+                          except Exception as exc:
+                              failures.append({'kind':'browser','engine':engine,'locale':loc or 'en','width':w,'error':str(exc) or repr(exc)})
+                              print('CASE_FAILURE',json.dumps(failures[-1]),flush=True)
+                          finally:
+                              if page is not None: page.close()
                   for loc in ['ru','zh']:
                       for w in [320,1440]:
-                          page=browser.new_page(viewport={'width':w,'height':740 if w==320 else 900})
-                          google=[];errors=[]
-                          page.on('pageerror',lambda e:errors.append(str(e)))
-                          def route(r):
-                              if r.request.url.startswith(origin):r.continue_()
-                              elif 'googletagmanager.com/gtag/js' in r.request.url:
-                                  google.append(r.request.url);r.fulfill(status=200,content_type='application/javascript',body='')
-                              else:r.abort()
-                          page.route('**/*',route)
-                          page.goto(origin+'/'+loc+'/',wait_until='networkidle')
-                          banner=page.locator('#ipd-consent')
-                          assert banner.is_visible() and banner.locator('button').count()==2
-                          assert not google and page.evaluate('typeof window.gtag')=='undefined'
-                          b=banner.bounding_box();assert b['x']>=0 and b['x']+b['width']<=w+1
-                          page.locator('[data-consent="denied"]').click()
-                          assert page.evaluate('localStorage.getItem("'+key+'")')=='denied' and not google
-                          page.reload(wait_until='networkidle')
-                          assert not banner.count() and not google
-                          page.locator('[data-locale-consent-reset]').click()
-                          page.wait_for_load_state('networkidle');assert banner.is_visible()
-                          page.locator('[data-consent="granted"]').click()
-                          page.wait_for_function('typeof window.gtag==="function"')
-                          page.wait_for_load_state('networkidle')
-                          assert len(google)==1
-                          page.evaluate("""() => { for(const h of ['mailto:','tel:','https://wa.me/']) { const a=document.querySelector('a[href^="'+h+'"]'); if(a){a.addEventListener('click',e=>e.preventDefault(),{once:true});a.click()} } }""")
-                          events=page.evaluate("window.dataLayer.map(x=>Array.from(x)).filter(x=>x[0]==='event').map(x=>x[1])")
-                          assert events.count('page_view')==1 and 'email_click' in events and 'phone_click' in events and 'whatsapp_click' in events,events
-                          assert page.evaluate("window.dataLayer.map(x=>Array.from(x)).find(x=>x[0]==='config')[1]")=='G-BB9SWKE384'
-                          page.reload(wait_until='networkidle')
-                          assert not banner.count() and len(google)==2
-                          assert page.evaluate("window.dataLayer.map(x=>Array.from(x)).filter(x=>x[0]==='event'&&x[1]==='page_view').length")==1
-                          page.locator('[data-locale-consent-reset]').click()
-                          page.wait_for_load_state('networkidle')
-                          assert banner.is_visible() and len(google)==2 and page.evaluate('typeof window.gtag')=='undefined'
-                          assert not errors,errors
-                          consent.append({'engine':engine,'locale':loc,'width':w,'reject_no_google':True,'grant_one_pageview':True,'lead_events':events,'reload_and_reset':True})
-                          page.close()
+                          page=None
+                          try:
+                              page=browser.new_page(viewport={'width':w,'height':740 if w==320 else 900})
+                              google=[];errors=[]
+                              page.on('pageerror',lambda e:errors.append(str(e)))
+                              def route(r):
+                                  if r.request.url.startswith(origin):r.continue_()
+                                  elif 'googletagmanager.com/gtag/js' in r.request.url:
+                                      google.append(r.request.url);r.fulfill(status=200,content_type='application/javascript',body='')
+                                  else:r.abort()
+                              page.route('**/*',route)
+                              page.goto(origin+'/'+loc+'/',wait_until='networkidle')
+                              banner=page.locator('#ipd-consent')
+                              assert banner.is_visible() and banner.locator('button').count()==2
+                              assert not google and page.evaluate('typeof window.gtag')=='undefined'
+                              b=banner.bounding_box();assert b['x']>=0 and b['x']+b['width']<=w+1
+                              page.locator('[data-consent="denied"]').click()
+                              assert page.evaluate('localStorage.getItem("'+key+'")')=='denied' and not google
+                              page.reload(wait_until='networkidle')
+                              assert not banner.count() and not google
+                              page.locator('[data-locale-consent-reset]').click()
+                              page.wait_for_load_state('networkidle');assert banner.is_visible()
+                              page.locator('[data-consent="granted"]').click()
+                              page.wait_for_function('typeof window.gtag==="function"')
+                              page.wait_for_load_state('networkidle')
+                              assert len(google)==1
+                              page.evaluate("""() => { for(const h of ['mailto:','tel:','https://wa.me/']) { const a=document.querySelector('a[href^="'+h+'"]'); if(a){a.addEventListener('click',e=>e.preventDefault(),{once:true});a.click()} } }""")
+                              events=page.evaluate("window.dataLayer.map(x=>Array.from(x)).filter(x=>x[0]==='event').map(x=>x[1])")
+                              assert events.count('page_view')==1 and 'email_click' in events and 'phone_click' in events and 'whatsapp_click' in events,events
+                              assert page.evaluate("window.dataLayer.map(x=>Array.from(x)).find(x=>x[0]==='config')[1]")=='G-BB9SWKE384'
+                              page.reload(wait_until='networkidle')
+                              assert not banner.count() and len(google)==2
+                              assert page.evaluate("window.dataLayer.map(x=>Array.from(x)).filter(x=>x[0]==='event'&&x[1]==='page_view').length")==1
+                              page.locator('[data-locale-consent-reset]').click()
+                              page.wait_for_load_state('networkidle')
+                              assert banner.is_visible() and len(google)==2 and page.evaluate('typeof window.gtag')=='undefined'
+                              assert not errors,errors
+                              consent.append({'engine':engine,'locale':loc,'width':w,'reject_no_google':True,'grant_one_pageview':True,'lead_events':events,'reload_and_reset':True})
+                          except Exception as exc:
+                              failures.append({'kind':'consent','engine':engine,'locale':loc or 'en','width':w,'error':str(exc) or repr(exc)})
+                              print('CASE_FAILURE',json.dumps(failures[-1]),flush=True)
+                          finally:
+                              if page is not None: page.close()
                   browser.close()
           print('BROWSER_QA',json.dumps(results),flush=True)
           print('CONSENT_QA',json.dumps(consent),flush=True)
+          print('QA_FAILURES',json.dumps(failures),flush=True)
           server.shutdown()
+          assert not failures, failures
           PY
       - name: Save QA screenshots only
         if: always()
