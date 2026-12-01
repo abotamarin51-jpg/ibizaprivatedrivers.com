@@ -1,0 +1,132 @@
+name: IPD RU ZH draft isolated QA
+on:
+  push:
+    branches:
+      - qa/ipd-ru-zh-20261201
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install local QA dependencies
+        run: |
+          python -m pip install beautifulsoup4 playwright
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Validate exact draft scope, SEO, schema and browser layout
+        run: |
+          python - <<'PY'
+          import json, pathlib, subprocess, re, threading
+          from urllib.parse import urlparse, unquote
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from bs4 import BeautifulSoup
+          from playwright.sync_api import sync_playwright
+          root=pathlib.Path('.')
+          base='bf432cf4b46078ad79a5a30d497e1c22a0adf0b4'
+          head='c93245c0560f1c0ea1f980926705ef30ea2a0f18'
+          changed=subprocess.check_output(['git','diff','--name-only',base,head],text=True).splitlines()
+          assert sorted(changed)==['ru/index.html','zh/index.html'],changed
+          host='https://ibizaprivatedrivers.com'
+          org=json.loads(BeautifulSoup((root/'index.html').read_text(), 'html.parser').select_one('script[type="application/ld+json"]').string)['@graph'][0]
+          expected={'ru':host+'/ru/','zh-Hans':host+'/zh/'}
+          total_links=0
+          pages=[]
+          for loc,lang in [('ru','ru'),('zh','zh-Hans')]:
+              f=root/loc/'index.html'
+              assert f.read_bytes()==subprocess.check_output(['git','show',head+':'+str(f)])
+              s=BeautifulSoup(f.read_text(),'html.parser')
+              url=host+'/'+loc+'/'
+              assert s.html['lang']==lang and s.html['dir']=='ltr'
+              assert len(s.select('h1'))==1
+              assert s.title.get_text(strip=True)
+              assert s.select_one('meta[name="description"]')['content']
+              assert s.select_one('link[rel="canonical"]')['href']==url
+              assert 'noindex' not in s.select_one('meta[name="robots"]')['content']
+              assert {x['hreflang']:x['href'] for x in s.select('link[rel="alternate"][hreflang]')}==expected
+              assert s.select_one('meta[property="og:url"]')['content']==url
+              for key in ['og:title','og:description','og:image','og:locale']:
+                  assert s.select_one('meta[property="'+key+'"]')['content']
+              for key in ['twitter:card','twitter:title','twitter:description','twitter:image']:
+                  assert s.select_one('meta[name="'+key+'"]')['content']
+              graph=json.loads(s.select_one('script[type="application/ld+json"]').string)['@graph']
+              assert graph[0]==org
+              assert graph[1]['url']==url and graph[1]['inLanguage']==lang
+              assert graph[2]['provider']['@id']==org['@id']
+              faq=[(x.summary.get_text(strip=True),x.p.get_text(strip=True)) for x in s.select('.faq details')]
+              assert faq==[(x['name'],x['acceptedAnswer']['text']) for x in graph[3]['mainEntity']]
+              assert len(faq)==5
+              ids=[x['id'] for x in s.select('[id]')]
+              assert len(ids)==len(set(ids))
+              assert not s.select('script[src],link[href^="https://fonts"],iframe')
+              assert len(s.select('a[href^="mailto:"]'))>=2
+              assert len(s.select('a[href^="tel:"]'))>=2
+              if loc=='zh':
+                  assert s.select_one('.hero .button')['href'].startswith('mailto:')
+              for a in s.select('a[href],link[href],img[src]'):
+                  raw=a.get('href',a.get('src'))
+                  p=urlparse(raw)
+                  if raw.startswith('#'):
+                      assert p.fragment in ids,raw
+                  if raw.startswith('/') and not raw.startswith('//'):
+                      path=root/unquote(p.path.lstrip('/'))
+                      assert (path/'index.html').is_file() if path.is_dir() else path.is_file(),raw
+                      total_links+=1
+              pages.append({'locale':lang,'faq':len(faq),'canonical':url})
+          print('STATIC_QA',json.dumps({'scope':changed,'pages':pages,'local_link_checks':total_links,'business_entity_exact':True,'reciprocal_pair':True,'existing_files_unchanged':True}))
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*args): pass
+          server=ThreadingHTTPServer(('127.0.0.1',0),Quiet)
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          origin='http://127.0.0.1:'+str(server.server_port)
+          out=pathlib.Path('/tmp/ipd-ru-zh-screens');out.mkdir(exist_ok=True)
+          results=[]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for loc in ['ru','zh']:
+                  for w,h in [(320,740),(390,844),(768,1024),(1440,900)]:
+                      page=browser.new_page(viewport={'width':w,'height':h})
+                      errors=[]; bad=[]
+                      page.on('pageerror',lambda e: errors.append(str(e)))
+                      page.on('response',lambda r: bad.append(r.url) if r.url.startswith(origin) and r.status>=400 else None)
+                      page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin) else route.abort())
+                      r=page.goto(origin+'/'+loc+'/',wait_until='networkidle')
+                      assert r.status==200
+                      page.evaluate('document.fonts.ready')
+                      assert page.locator('h1').is_visible()
+                      assert page.locator('.hero .button').is_visible()
+                      assert page.locator('.langs a').count()==6
+                      assert all(x.is_visible() for x in page.locator('.langs a').all())
+                      measured=page.evaluate('''() => ({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,heading:document.querySelector("h1").getBoundingClientRect().width,images:[...document.images].map(x=>({loaded:x.complete&&x.naturalWidth>0,alt:!!x.alt}))})''')
+                      assert measured['scroll']<=w+1,(loc,w,measured)
+                      assert measured['heading']<=w,(loc,w,measured)
+                      page.locator('.faq summary').first.click()
+                      assert page.locator('.faq details').first.get_attribute('open') is not None
+                      assert page.locator('.faq details p').first.is_visible()
+                      page.locator('.faq summary').first.click()
+                      for im in page.locator('img').all(): im.scroll_into_view_if_needed()
+                      page.wait_for_function('Array.from(document.images).every(i=>i.complete&&i.naturalWidth>0)')
+                      page.evaluate('window.scrollTo(0,0)')
+                      page.screenshot(path=str(out/f'{loc}-{w}.png'),full_page=True,animations='disabled')
+                      assert not errors and not bad,(loc,w,errors,bad)
+                      results.append({'locale':loc,'width':w,'overflow':measured['scroll']-w,'images':page.locator('img').count(),'errors':len(errors),'bad_local_requests':len(bad)})
+                      page.close()
+              browser.close()
+          print('BROWSER_QA',json.dumps(results))
+          server.shutdown()
+          PY
+      - name: Store browser screenshots (not a deployment)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipd-ru-zh-draft-screenshots
+          path: /tmp/ipd-ru-zh-screens
+          if-no-files-found: warn
