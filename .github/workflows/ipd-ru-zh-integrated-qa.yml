@@ -12,6 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 'e04aedfce0488156fc4e8d0e94a2d1124fa9fd07'
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -42,7 +43,9 @@ jobs:
           root=pathlib.Path('.')
           site=root/'_site'
           base='bf432cf4b46078ad79a5a30d497e1c22a0adf0b4'
-          head='863eb5a6518405438503ea9f20e7a29dd7e1fd16'
+          head='e04aedfce0488156fc4e8d0e94a2d1124fa9fd07'
+          assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==head
+          print('QA_TARGET',head,flush=True)
           host='https://ibizaprivatedrivers.com'
           expected={'en':host+'/', 'fr':host+'/fr/', 'de':host+'/de/', 'ar':host+'/ar/', 'ru':host+'/ru/', 'zh-Hans':host+'/zh/', 'x-default':host+'/'}
           changed=subprocess.check_output(['git','diff','--name-only',base,head],text=True).splitlines()
