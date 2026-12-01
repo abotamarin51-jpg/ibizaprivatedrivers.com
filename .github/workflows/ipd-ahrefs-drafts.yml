@@ -17,6 +17,7 @@ jobs:
         with:
           ruby-version: '3.1'
       - name: Build base and proposed pages
+        id: build
         env:
           JEKYLL_ENV: production
           PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
@@ -36,6 +37,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Validate exact SEO differences and image references
+        id: static
         run: |
           pip install beautifulsoup4 playwright
           python - <<'PY'
@@ -104,9 +106,22 @@ jobs:
                   if p!='conductor-privado-ibiza/index.html':
                       assert schema(x)==schema(y),p
                       for k in ['twitter:title','twitter:description','twitter:image']:assert new.get(k),(p,k)
-                      for z in [x,y]:
-                          for t in z.select('meta[property^="og:"],meta[name^="twitter:"]'):t.decompose()
-                      assert str(x)==str(y),p
+                      # Exact byte-level proof: remove only the newly inserted head metadata.
+                      # BeautifulSoup decompose leaves incidental whitespace nodes behind.
+                      raw_a=(a/p).read_text();raw_b=(b/p).read_text()
+                      prefix,suffix=raw_a.split('</head>',1)
+                      assert raw_b.startswith(prefix) and raw_b.endswith('</head>'+suffix),(p,'non-social HTML changed')
+                      inserted=raw_b[len(prefix):len(raw_b)-len('</head>'+suffix)]
+                      assert inserted.strip(),(p,'missing insert')
+                      fragment=BeautifulSoup(inserted,'html.parser')
+                      from bs4 import Tag,NavigableString
+                      for node in fragment.contents:
+                          if isinstance(node,Tag):
+                              key=node.get('property') or node.get('name') or ''
+                              assert node.name=='meta' and key.startswith(('og:','twitter:')) and key not in old,(p,key)
+                          else:assert isinstance(node,NavigableString) and not str(node).strip(),(p,'unexpected content')
+                      assert raw_b==prefix+inserted+'</head>'+suffix
+                      assert len(fragment.find_all('meta'))==len(set(new)-set(old)),(p,'duplicate tags')
                   else:
                       sx,sy=schema(x),schema(y)
                       assert len(sx)==len(sy)
@@ -119,6 +134,7 @@ jobs:
           print('STATIC_QA '+json.dumps({'sitemap_pages':99,'changed_pages':29,'schema_pages':3,'new_context_links':added,'social_pages':23,'protected_files_unchanged':True}),flush=True)
           PY
       - name: Browser smoke tests for new links
+        if: ${{ always() && steps.build.outcome == 'success' }}
         run: |
           python -m playwright install --with-deps chromium
           python - <<'PY'
