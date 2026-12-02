@@ -32,6 +32,12 @@ class IndexNowTests(unittest.TestCase):
         self.assertEqual(m.select_urls({A, B}, {A, B}, {"assets/site.css", m.KEY_FILE}), set())
         self.assertEqual(m.select_urls({A, B}, {A, B}, {"_layouts/shared.html"}, {B}), {B})
 
+    def test_spanish_markdown(self):
+        spanish = m.ORIGIN + "/conductor-privado-ibiza/"
+        self.assertEqual(m.source_for(spanish), "conductor-privado-ibiza.md")
+        self.assertEqual(m.select_urls({spanish}, {spanish}, {"conductor-privado-ibiza.md"}), {spanish})
+        self.assertEqual(m.select_urls({spanish}, {spanish}, {"_layouts/ipd-spanish.html"}, {spanish}), {spanish})
+
     def test_deployment(self):
         self.assertEqual(m.previous_deployment([run(2,"new"), run(1,"old")], 2, "new"), "old")
         self.assertIsNone(m.previous_deployment([run(2,"new"), run(1,"new")], 2, "new"))

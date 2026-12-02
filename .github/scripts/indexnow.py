@@ -57,10 +57,31 @@ def file_for(url):
     return path + "index.html" if not path or path.endswith("/") else path
 
 
+def source_for(url):
+    """Resolve static HTML and explicit Jekyll Markdown permalinks."""
+    direct = file_for(url)
+    if Path(direct).is_file():
+        return direct
+    path = urlsplit(url).path.strip("/")
+    for candidate in (path + ".md", path + "/index.md"):
+        f = Path(candidate)
+        if not path or not f.is_file():
+            continue
+        text = f.read_text(encoding="utf-8")
+        if not text.startswith("---\n"):
+            continue
+        front = text.split("\n---", 1)[0]
+        if any(line.startswith("permalink:") and
+               line.split(":", 1)[1].strip().strip('"').strip("'") == urlsplit(url).path
+               for line in front.splitlines()):
+            return candidate
+    return direct
+
+
 def select_urls(old, current, changed, templated=()):
     # A CSS, image, analytics or verification-key change alone is not a content update.
     changed = set(changed)
-    direct = {u for u in current if file_for(u) in changed}
+    direct = {u for u in current if source_for(u) in changed}
     if any(p.startswith(("_layouts/", "_includes/", "_data/")) or p == "_config.yml"
            for p in changed):
         direct |= set(templated) & current
@@ -156,7 +177,7 @@ def check_local():
     current = sitemap_urls(Path("sitemap.xml").read_bytes())
     priority = sitemap_urls(Path("sitemap-priority.xml").read_bytes())
     require(priority <= current, "Priority sitemap not subset")
-    missing = [u for u in current if not Path(file_for(u)).is_file()]
+    missing = [u for u in current if not Path(source_for(u)).is_file()]
     require(not missing, "Missing mapped source pages: " + repr(missing))
     print("OFFLINE_CHECK", len(current), "sitemap URLs;", len(priority), "priority URLs; key valid")
     return current
@@ -181,7 +202,7 @@ def notify():
         return
     old = sitemap_urls(git("show", previous + ":sitemap.xml"))
     changed = set(git("diff", "--name-only", "-z", previous, sha).decode().split("\0")) - {""}
-    templated = {u for u in current if Path(file_for(u)).read_bytes().startswith(b"---")}
+    templated = {u for u in current if Path(source_for(u)).read_bytes().startswith(b"---")}
     candidates = select_urls(old, current, changed, templated)
     if not candidates:
         print("No content changes: no submission")
