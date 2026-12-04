@@ -5,6 +5,7 @@ description: "Reserva conductor privado en Ibiza para aeropuerto, hoteles, villa
 permalink: /conductor-privado-ibiza/
 lang: es
 locale: es_ES
+image: /images/og-image.jpg
 ---
 
 # Conductor Privado en Ibiza
