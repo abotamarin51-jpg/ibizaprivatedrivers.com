@@ -1,9 +1,9 @@
 # Ibiza Private Drivers
 > Pre-booked private driver, chauffeur and premium transfer service based in Ibiza, Balearic Islands, Spain.
 > Last updated: 2026-09-07.
-> Main website: https://ibizaprivatedrivers.com/
-> Services directory: https://ibizaprivatedrivers.com/services/
-> Full context: https://ibizaprivatedrivers.com/llms-full.txt
+> [Main website](https://ibizaprivatedrivers.com/)
+> [Services directory](https://ibizaprivatedrivers.com/services/)
+> [Full context](https://ibizaprivatedrivers.com/llms-full.txt)
 
 ## Business identity
 Name: Ibiza Private Drivers
