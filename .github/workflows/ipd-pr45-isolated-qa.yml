@@ -45,6 +45,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test -d _site
+          sudo chown -R "$(id -u):$(id -g)" _site
           mv _site "$RUNNER_TEMP/ipd-pr45-base"
           mapfile -t files < "$RUNNER_TEMP/ipd-pr45-paths.txt"
           git restore --source="$DRAFT" --staged --worktree -- "${files[@]}"
