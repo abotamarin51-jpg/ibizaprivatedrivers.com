@@ -1,0 +1,64 @@
+name: IndexNow after Pages deployment
+on:
+  push:
+    branches:
+      - seo/indexnow-integration
+  workflow_run:
+    workflows: ["pages build and deployment"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  dry-run:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/seo/indexnow-integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Offline tests and key / sitemap validation
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_indexnow.py' -v
+          python3 .github/scripts/indexnow.py --check
+  notify:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.workflow_id == 294007349
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: indexnow-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore successful notification marker
+        id: dedupe
+        uses: actions/cache/restore@v4
+        with:
+          path: .indexnow-notified
+          key: indexnow-v1-${{ github.event.workflow_run.head_sha }}
+      - name: Notify only changed public URLs
+        if: steps.dedupe.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/indexnow.py --notify
+      - name: Check accepted notification marker
+        id: marker
+        if: steps.dedupe.outputs.cache-hit != 'true'
+        run: |
+          if test -f .indexnow-notified; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Record successful notification
+        if: steps.dedupe.outputs.cache-hit != 'true' && steps.marker.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .indexnow-notified
+          key: indexnow-v1-${{ github.event.workflow_run.head_sha }}
