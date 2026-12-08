@@ -1,0 +1,222 @@
+name: IPD PR53 final FR-DE mobile QA - no deploy
+on:
+  push:
+    branches:
+      - qa/pr53-fr-de-mobile-final-20261208
+    paths:
+      - .github/workflows/ipd-pr53-isolated-qa.yml
+permissions:
+  contents: read
+jobs:
+  isolated-guide-qa:
+    if: github.ref == 'refs/heads/qa/pr53-fr-de-mobile-final-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      BASE: '383535926c1d9b1bc50b0c0853528fcd3b8c9d83'
+      BEFORE_FIX: '63b7e0c1487a61322be0d5ef7b5dc4af665bb3e8'
+      CANDIDATE: 'e1f1adc9a27e257d26750b8a4c947e13a40434be'
+      EXPECTED_PATHS: '["ar/guides/chauffeur-ibiza-uae-saudi-qatar-kuwait-2026/index.html","de/guides/privatchauffeur-ibiza-deutschland-schweiz-2026/index.html","fr/guides/chauffeur-prive-ibiza-france-suisse-monaco-2026/index.html"]'
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '383535926c1d9b1bc50b0c0853528fcd3b8c9d83'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify authorized source scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          python3 - <<'PY'
+          import os, subprocess, json
+          paths = json.loads(os.environ["EXPECTED_PATHS"])
+          base, old, cand = [os.environ[x] for x in ["BASE","BEFORE_FIX","CANDIDATE"]]
+          def git(*args):
+              return subprocess.check_output(["git",*args])
+          assert set(git("diff","--name-only",base,cand).decode().splitlines()) == set(paths)
+          assert set(git("diff","--name-only",old,cand).decode().splitlines()) == set(paths[1:])
+          old_style = b'<style>@media(max-width:600px){.hero h1{font-size:clamp(36px,11vw,59px)!important}.section h2{font-size:clamp(32px,9vw,48px)!important}}</style>'
+          new_style = b'<style>@media(max-width:600px){.hero{grid-template-columns:minmax(0,1fr)}.hero-inner{min-width:0}.hero h1{font-size:clamp(36px,11vw,59px)!important;overflow-wrap:anywhere;hyphens:auto}.section h2{font-size:clamp(32px,9vw,48px)!important;overflow-wrap:anywhere;hyphens:auto}}</style>'
+          for path in paths[1:]:
+              before, after = [git("show",ref+":"+path) for ref in [old,cand]]
+              assert after.count(new_style)==1
+              if path==paths[1]:
+                  assert before.count(old_style)==1 and after.replace(new_style,old_style,1)==before
+              else:
+                  assert after.replace(new_style+b"\n",b"",1)==before
+          assert git("show",old+":"+paths[0]) == git("show",cand+":"+paths[0])
+          assert git("rev-parse",cand+":sitemap.xml").decode().strip() == "64e6cab05f203b74597645d1524298b4cffc8eb4"
+          assert git("rev-parse",cand+":sitemap-priority.xml").decode().strip() == "0bcec0d6454b4135ebdee056e426bd2efd7fba30"
+          print("QA_SOURCE PASS exact 3-guide scope; two reversible FR/DE mobile CSS changes; sitemaps unchanged")
+          PY
+      - name: Build exact baseline with GitHub Pages
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: '383535926c1d9b1bc50b0c0853528fcd3b8c9d83'
+      - name: Overlay only three authorized source files
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/ipd-pr53-base"
+          git diff --name-only "$BASE" "$CANDIDATE" > "$RUNNER_TEMP/ipd-pr53-paths.txt"
+          mapfile -t files < "$RUNNER_TEMP/ipd-pr53-paths.txt"
+          git restore --source="$CANDIDATE" --staged --worktree -- "${files[@]}"
+          git diff --exit-code
+          test "$(git rev-parse HEAD)" = "$BASE"
+          echo "QA_LOCAL_OVERLAY_ONLY; no deploy"
+      - name: Build isolated candidate with identical engine
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: '383535926c1d9b1bc50b0c0853528fcd3b8c9d83'
+      - name: Compare compiled site and structured data
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,re,xml.etree.ElementTree as ET
+          from pathlib import Path
+          from html.parser import HTMLParser
+          from urllib.parse import urlparse,unquote
+          base=Path(os.environ["RUNNER_TEMP"])/"ipd-pr53-base"
+          cand=Path("_site")
+          paths=json.loads(os.environ["EXPECTED_PATHS"])
+          domain="https://ibizaprivatedrivers.com"
+          def files(root): return {str(p.relative_to(root)):p for p in root.rglob("*") if p.is_file()}
+          a,b=files(base),files(cand)
+          assert set(a)==set(b) and len(a)==131,(len(a),len(b))
+          assert {p for p in a if a[p].read_bytes()!=b[p].read_bytes()}==set(paths)
+          for p,n in [("sitemap.xml",99),("sitemap-priority.xml",33)]:
+              assert a[p].read_bytes()==b[p].read_bytes()
+              urls=[e.text for e in ET.parse(b[p]).getroot().findall("{*}url/{*}loc")]
+              assert len(urls)==len(set(urls))==n
+          class Tags(HTMLParser):
+              def __init__(self,s):
+                  super().__init__(convert_charrefs=True)
+                  self.tags=[];self.feed(s)
+              def handle_starttag(self,tag,attrs): self.tags.append((tag,dict(attrs)))
+          for path in paths:
+              old,new=a[path].read_text(),b[path].read_text()
+              x,y=Tags(old),Tags(new)
+              def tags(obj,t): return [v for k,v in obj.tags if k==t]
+              for t in ["a","link","script","html","h1"]:
+                  assert tags(x,t)==tags(y,t),(path,t)
+              assert len(tags(y,"h1"))==1
+              meta={v.get("name",v.get("property")):v.get("content") for v in tags(y,"meta")}
+              assert meta["robots"].startswith("index,follow")
+              assert [v["href"] for v in tags(y,"link") if v.get("rel")=="canonical"]==[domain+"/"+path.removesuffix("index.html")]
+              assert "2027" in meta["description"] and "2027" in meta["og:title"]
+              def graph(s): return json.loads(re.search(r'<script type="application/ld\+json">([\s\S]*?)</script>',s)[1])
+              before,after=graph(old),graph(new)
+              image=after["@graph"][0].pop("image")
+              assert image==domain+"/images/private-driver-ibiza-v-class-coast.webp"
+              assert "2027" in after["@graph"][0]["headline"]
+              after["@graph"][0]["headline"]=before["@graph"][0]["headline"]
+              assert before==after
+              img=[v for v in tags(y,"img") if v.get("src")=="/images/private-driver-ibiza-v-class-coast.webp"]
+              assert len(img)==1 and img[0].get("alt") and img[0].get("width")=="942" and img[0].get("height")=="926"
+              for t,k in [("a","href"),("link","href"),("script","src"),("img","src")]:
+                  for v in tags(y,t):
+                      link=v.get(k,"")
+                      if link.startswith("/") and not link.startswith("//"):
+                          file=cand/unquote(urlparse(link).path).lstrip("/")
+                          assert (file/"index.html" if file.is_dir() else file).is_file(),(path,link)
+              print("QA_GUIDE PASS",path,"canonical, links, metadata, image, analytics tags, JSON-LD")
+          print("QA_BUILD PASS 131/131 files; exactly 3 intended differences; 99/33 sitemap URLs")
+          PY
+      - name: Install isolated browsers
+        shell: bash
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium firefox webkit
+      - name: Test rendered guides and consent with local-only requests
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,os,threading,functools,http.server
+          from pathlib import Path
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          paths=json.loads(os.environ["EXPECTED_PATHS"])
+          roots={"base":Path(os.environ["RUNNER_TEMP"])/"ipd-pr53-base","candidate":Path("_site").resolve()}
+          class Local(http.server.SimpleHTTPRequestHandler):
+              def do_POST(self): self.send_error(405)
+              def log_message(self,*args): pass
+          servers={k:http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Local,directory=str(v))) for k,v in roots.items()}
+          for s in servers.values(): threading.Thread(target=s.serve_forever,daemon=True).start()
+          def context(browser,width):
+              c=browser.new_context(viewport={"width":width,"height":900},service_workers="block",accept_downloads=False)
+              def route(r):
+                  u=urlparse(r.request.url)
+                  if r.request.method=="GET" and u.hostname=="127.0.0.1" and u.port in [s.server_port for s in servers.values()]: r.continue_()
+                  else: r.abort()
+              c.route("**/*",route)
+              c.add_init_script("navigator.sendBeacon=()=>false; window.open=()=>null;")
+              return c
+          def open_page(c,variant,path):
+              p=c.new_page()
+              errors=[];bad=[]
+              p.on("pageerror",lambda e: errors.append(str(e)))
+              p.on("response",lambda r: bad.append((r.url,r.status)) if urlparse(r.url).hostname=="127.0.0.1" and r.status>=400 else None)
+              res=p.goto("http://127.0.0.1:"+str(servers[variant].server_port)+"/"+path.removesuffix("index.html"),wait_until="load",timeout=20000)
+              assert res and res.status==200
+              return p,errors,bad
+          issues=[];layout_count=0;consent_count=0
+          with sync_playwright() as pw:
+              for engine in ("chromium","firefox","webkit"):
+                  browser=getattr(pw,engine).launch()
+                  for path in paths:
+                      lang=path[:2]
+                      widths=(320,375,390,430,520,600,601,768,1024,1440) if lang in ("de","fr") else (320,375,390,600,768,1440)
+                      for w in widths:
+                          c=context(browser,w)
+                          results={}
+                          for variant in ("base","candidate"):
+                              p,errors,bad=open_page(c,variant,path)
+                              consent=p.locator('#ipd-consent button[data-consent="denied"]')
+                              if consent.count(): consent.click()
+                              if variant=="candidate":
+                                  img=p.locator("figure img")
+                                  img.scroll_into_view_if_needed()
+                                  p.wait_for_function("()=>{const e=document.querySelector('figure img');return e && e.complete && e.naturalWidth>0}",timeout=12000)
+                                  assert img.evaluate("e=>e.naturalWidth===942 && e.naturalHeight===926"),(engine,lang,w,"image dimensions")
+                              m=p.evaluate("""()=>({vw:innerWidth,sw:document.documentElement.scrollWidth,headings:[...document.querySelectorAll('h1,h2')].filter(e=>{const r=document.createRange();r.selectNodeContents(e);const b=r.getBoundingClientRect();return b.left < -1 || b.right > innerWidth+1}).map(e=>e.textContent),lang:document.documentElement.lang,dir:document.documentElement.dir,links:[...document.querySelectorAll('a[href]')].map(e=>e.getAttribute('href'))})""")
+                              assert m["lang"]==lang and (lang!="ar" or m["dir"]=="rtl")
+                              assert not errors and not bad,(engine,variant,path,w,errors,bad)
+                              results[variant]=m
+                              layout_count+=1
+                              p.close()
+                          c.close()
+                          a,b=results["base"],results["candidate"]
+                          assert a["links"]==b["links"],(engine,path,w,"links")
+                          if b["sw"]>w or b["headings"]:
+                              issues.append({"engine":engine,"language":lang,"width":w,"base_scroll":a["sw"],"candidate_scroll":b["sw"],"headings":b["headings"]})
+                          print("QA_LAYOUT",engine,lang,w,a["sw"],b["sw"],len(b["headings"]),flush=True)
+                      for choice in ("denied","granted"):
+                          c=context(browser,375)
+                          p,errors,bad=open_page(c,"candidate",path)
+                          assert p.locator("#ipd-consent").count()==1
+                          assert p.evaluate("()=>window.dataLayer.find(x=>x[0]==='consent'&&x[1]==='default')[2].analytics_storage")=="denied"
+                          p.locator('#ipd-consent button[data-consent="'+choice+'"]').click()
+                          p.evaluate("""()=>{document.addEventListener('click',e=>{if(e.target.closest('a'))e.preventDefault()},true);document.querySelectorAll('a[href^="tel:"],a[href^="mailto:"],.actions a[href*="wa.me/"]').forEach(a=>a.click())}""")
+                          state=p.evaluate("""()=>({choice:localStorage.getItem('ipd_google_consent_v1'),banner:!!document.querySelector('#ipd-consent'),events:window.dataLayer.filter(x=>x[0]==='event').map(x=>x[1]),update:window.dataLayer.filter(x=>x[0]==='consent'&&x[1]==='update').at(-1)[2].analytics_storage})""")
+                          expected={"page_view","whatsapp_click","phone_click","email_click"} if choice=="granted" else set()
+                          assert state["choice"]==state["update"]==choice and not state["banner"] and set(state["events"])==expected,(engine,lang,choice,state)
+                          p.reload(wait_until="load")
+                          assert p.locator("#ipd-consent").count()==0
+                          assert p.evaluate("()=>localStorage.getItem('ipd_google_consent_v1')")==choice
+                          assert not errors and not bad,(engine,lang,choice,errors,bad)
+                          consent_count+=1
+                          print("QA_CONSENT PASS",engine,lang,choice,sorted(expected),flush=True)
+                          c.close()
+                  browser.close()
+          for s in servers.values(): s.shutdown();s.server_close()
+          print("QA_COUNTS",layout_count,consent_count,"layout_flags",json.dumps(issues,ensure_ascii=False),flush=True)
+          assert not issues,issues
+          print("QA_RESULT PASS isolated build, 3 browser engines, layout, image, links, local consent only; no deploy",flush=True)
+          PY
