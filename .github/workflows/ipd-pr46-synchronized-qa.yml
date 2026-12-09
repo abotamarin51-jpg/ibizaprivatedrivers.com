@@ -1,0 +1,224 @@
+name: IPD PR46 synchronized isolated QA - no deploy
+on:
+  push:
+    branches:
+      - qa/pr46-synchronized-20261209-fdd221a
+    paths:
+      - .github/workflows/ipd-pr46-synchronized-qa.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/pr46-synchronized-20261209-fdd221a'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'fdd221a4bedc15c7b8c128bbb2664e38969f7116'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install QA tools
+        run: |
+          python -m pip install beautifulsoup4 playwright==1.57.0
+          python -m playwright install --with-deps chromium firefox webkit
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Build GitHub Pages locally only
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./
+          destination: ./_site
+      - name: Check JS syntax
+        run: node --check assets/locale-analytics.js
+      - name: Validate scope, sitemap, metadata, browsers and consent
+        run: |
+          python - <<'PY'
+          import json, pathlib, subprocess, re, threading, xml.etree.ElementTree as ET
+          from urllib.parse import urlparse, unquote
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from functools import partial
+          from urllib.request import urlopen
+          from bs4 import BeautifulSoup
+          from playwright.sync_api import sync_playwright
+          root=pathlib.Path('.')
+          site=root/'_site'
+          base='ba151121137e4e99ef277cf3524bb3546a1788c7'
+          head='fdd221a4bedc15c7b8c128bbb2664e38969f7116'
+          assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==head
+          print('QA_TARGET',head,flush=True)
+          host='https://ibizaprivatedrivers.com'
+          expected={'en':host+'/', 'fr':host+'/fr/', 'de':host+'/de/', 'ar':host+'/ar/', 'ru':host+'/ru/', 'zh-Hans':host+'/zh/', 'x-default':host+'/'}
+          changed=subprocess.check_output(['git','diff','--name-only',base,head],text=True).splitlines()
+          assert set(changed)=={'index.html','fr/index.html','de/index.html','ar/index.html','ru/index.html','zh/index.html','assets/locale-analytics.js','sitemap.xml','sitemap-priority.xml'},changed
+          def old(f): return subprocess.check_output(['git','show',base+':'+f]).decode()
+          for f in changed: assert (root/f).read_bytes()==subprocess.check_output(['git','show',head+':'+f]),f
+          original_org=json.loads(BeautifulSoup(old('index.html'),'html.parser').select_one('script[type="application/ld+json"]').string)['@graph'][0]
+          def soup(f): return BeautifulSoup((root/f).read_text(),'html.parser')
+          def metadata(s):
+              return ([str(x) for x in s.select('title,meta,link[rel="canonical"],script[type="application/ld+json"]')], [x.get_text(strip=True) for x in s.select('h1,h2,h3')])
+          for loc in ['','fr','de','ar','ru','zh']:
+              f=(loc+'/' if loc else '')+'index.html'; s=soup(f)
+              target=host+('/'+loc+'/' if loc else '/')
+              assert len(s.select('h1'))==1
+              assert s.select_one('link[rel="canonical"]')['href']==target
+              assert {x['hreflang']:x['href'] for x in s.select('head link[rel="alternate"][hreflang]')}==expected
+              assert len(s.select('head link[rel="alternate"][hreflang]'))==7
+              assert 'noindex' not in s.select_one('meta[name="robots"]')['content']
+              links=s.select('.ipd-lang-links a' if not loc else '.langs a')
+              assert len(links)==6 and {x['href'] for x in links}=={'/','/fr/','/de/','/ar/','/ru/','/zh/'}
+              if loc in ('ru','zh'):
+                  graph=json.loads(s.select_one('script[type="application/ld+json"]').string)['@graph']
+                  assert graph[0]==original_org and graph[2]['provider']['@id']==original_org['@id']
+                  assert graph[1]['url']==target and graph[1]['inLanguage']==s.html['lang']
+                  assert [(x.summary.get_text(strip=True),x.p.get_text(strip=True)) for x in s.select('.faq details')]==[(x['name'],x['acceptedAnswer']['text']) for x in graph[3]['mainEntity']]
+                  assert len(s.select('script[src]'))==1 and s.select_one('script[src]')['src']=='/assets/locale-analytics.js'
+                  assert s.select_one('[data-locale-consent-reset]')
+                  assert s.select_one('.hero .button')['href'].startswith('mailto:') if loc=='zh' else s.select_one('.hero .button')['href'].startswith('https://wa.me/')
+              else:
+                  previous=BeautifulSoup(old(f),'html.parser')
+                  assert metadata(s)==metadata(previous),f
+                  for x in s.select('a[href="/ru/"],a[href="/zh/"]'): x.decompose()
+                  for x in s.select('style,script,link'): x.decompose()
+                  for x in previous.select('style,script,link'): x.decompose()
+                  assert s.body.get_text(' ',strip=True)==previous.body.get_text(' ',strip=True),f
+                  assert [(x.get('href'),x.get_text(strip=True)) for x in s.select('a[href]')]==[(x.get('href'),x.get_text(strip=True)) for x in previous.select('a[href]')],f
+          ns={'s':'http://www.sitemaps.org/schemas/sitemap/0.9'}
+          def entries(xml): return [(x.find('s:loc',ns).text,x.find('s:lastmod',ns).text) for x in ET.fromstring(xml).findall('s:url',ns)]
+          protected_guides=['ar/guides/chauffeur-ibiza-uae-saudi-qatar-kuwait-2026/index.html','de/guides/privatchauffeur-ibiza-deutschland-schweiz-2026/index.html','fr/guides/chauffeur-prive-ibiza-france-suisse-monaco-2026/index.html']
+          for f in protected_guides:
+              expected_bytes=subprocess.check_output(['git','show',base+':'+f])
+              assert (root/f).read_bytes()==expected_bytes,f
+              assert b'"dateModified":"2026-12-09"' in expected_bytes,f
+              assert b'"dateModified":"2026-12-09"' in (site/f).read_bytes(),f
+          print('PR53_PROTECTED',len(protected_guides),flush=True)
+          counts={}
+          for f in ['sitemap.xml','sitemap-priority.xml']:
+              before=entries(old(f)); after=entries((root/f).read_text())
+              assert after==before+[(host+'/ru/','2026-12-01'),(host+'/zh/','2026-12-01')]
+              assert len({x[0] for x in after})==len(after)
+              counts[f]=len(after)
+          assert counts=={'sitemap.xml':101,'sitemap-priority.xml':35},counts
+          assert set(x[0] for x in entries((root/'sitemap-priority.xml').read_text()))<=set(x[0] for x in entries((root/'sitemap.xml').read_text()))
+          assert all(dict(entries((root/'sitemap.xml').read_text()))[host+'/'+f.removesuffix('index.html')]=='2026-12-09' for f in protected_guides)
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*args): pass
+          server=ThreadingHTTPServer(('127.0.0.1',0),partial(Quiet,directory=str(site)))
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          origin='http://127.0.0.1:'+str(server.server_port)
+          all_urls=[x[0] for x in entries((root/'sitemap.xml').read_text())]
+          for url in all_urls:
+              with urlopen(origin+urlparse(url).path,timeout=10) as r: assert r.status==200,url
+          for loc in ['ru','zh']:
+              s=soup(loc+'/index.html')
+              for x in s.select('a[href],link[href],img[src],script[src]'):
+                  raw=x.get('href',x.get('src',''))
+                  if raw.startswith('/') and not raw.startswith('//'):
+                      with urlopen(origin+urlparse(raw).path,timeout=10) as r: assert r.status==200,raw
+          print('STATIC_QA',json.dumps({'changed_files':changed,'old_metadata_and_content_preserved':True,'hreflang_cluster':6,'sitemaps':counts,'built_sitemap_urls_200':len(all_urls),'business_identity':True}),flush=True)
+          out=pathlib.Path('/tmp/ipd-ru-zh-integration');out.mkdir(exist_ok=True)
+          results=[]; consent=[]; failures=[]
+          key='ipd_google_consent_v1'
+          with sync_playwright() as p:
+              for engine in ['chromium','firefox','webkit']
+                  browser=getattr(p,engine).launch()
+                  for loc in ['','fr','de','ar','ru','zh']:
+                      for w,h in [(320,740),(390,844),(768,1024),(1440,900)]:
+                          page=None
+                          try:
+                              page=browser.new_page(viewport={'width':w,'height':h})
+                              errors=[]; bad=[]
+                              page.on('pageerror',lambda e: errors.append(str(e)))
+                              page.on('response',lambda r: bad.append(r.url) if r.url.startswith(origin) and r.status>=400 else None)
+                              page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin) else route.fulfill(status=200,content_type='application/javascript',body='') if 'googletagmanager.com/gtag/js' in route.request.url else route.abort())
+                              page.add_init_script("localStorage.setItem('"+key+"','denied')")
+                              assert page.goto(origin+'/'+(loc+'/' if loc else ''),wait_until='networkidle').status==200
+                              page.evaluate('document.fonts.ready')
+                              selector='.ipd-lang-links a' if not loc else '.langs a'
+                              anchors=page.locator(selector).all()
+                              assert len(anchors)==6 and all(a.is_visible() for a in anchors),(engine,loc,w)
+                              for a in anchors:
+                                  b=a.bounding_box()
+                                  assert b and b['x']>=-1 and b['x']+b['width']<=w+1,(engine,loc,w,b)
+                              assert page.locator('h1').is_visible()
+                              m=page.evaluate('''() => ({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth})''')
+                              assert m['scroll']<=w+1,(engine,loc,w,m)
+                              if loc in ('ru','zh'):
+                                  assert all(a.is_visible() for a in page.locator('.hero .button').all())
+                                  page.locator('.faq summary').first.click()
+                                  assert page.locator('.faq details').first.get_attribute('open') is not None
+                                  page.locator('.faq summary').first.click()
+                                  for im in page.locator('img').all(): im.scroll_into_view_if_needed()
+                                  page.wait_for_function('Array.from(document.images).every(i=>i.complete&&i.naturalWidth>0)')
+                              page.evaluate('window.scrollTo(0,0)')
+                              if engine=='chromium': page.screenshot(path=str(out/f'{loc or "en"}-{w}.png'),full_page=True,animations='disabled')
+                              assert not errors and not bad,(engine,loc,w,errors,bad)
+                              results.append({'engine':engine,'locale':loc or 'en','width':w,'overflow':m['scroll']-w})
+                          except Exception as exc:
+                              failures.append({'kind':'browser','engine':engine,'locale':loc or 'en','width':w,'error':str(exc) or repr(exc)})
+                              print('CASE_FAILURE',json.dumps(failures[-1]),flush=True)
+                          finally:
+                              if page is not None: page.close()
+                  for loc in ['ru','zh']:
+                      for w in [320,1440]:
+                          page=None
+                          try:
+                              page=browser.new_page(viewport={'width':w,'height':740 if w==320 else 900})
+                              google=[];errors=[]
+                              page.on('pageerror',lambda e:errors.append(str(e)))
+                              def route(r):
+                                  if r.request.url.startswith(origin):r.continue_()
+                                  elif 'googletagmanager.com/gtag/js' in r.request.url:
+                                      google.append(r.request.url);r.fulfill(status=200,content_type='application/javascript',body='')
+                                  else:r.abort()
+                              page.route('**/*',route)
+                              page.goto(origin+'/'+loc+'/',wait_until='networkidle')
+                              banner=page.locator('#ipd-consent')
+                              assert banner.is_visible() and banner.locator('button').count()==2
+                              assert not google and page.evaluate('typeof window.gtag')=='undefined'
+                              b=banner.bounding_box();assert b['x']>=0 and b['x']+b['width']<=w+1
+                              page.locator('[data-consent="denied"]').click()
+                              assert page.evaluate('localStorage.getItem("'+key+'")')=='denied' and not google
+                              page.reload(wait_until='networkidle')
+                              assert not banner.count() and not google
+                              page.locator('[data-locale-consent-reset]').click()
+                              page.wait_for_load_state('networkidle');assert banner.is_visible()
+                              page.locator('[data-consent="granted"]').click()
+                              page.wait_for_function('typeof window.gtag==="function"')
+                              page.wait_for_load_state('networkidle')
+                              assert len(google)==1
+                              page.evaluate("""() => { for(const h of ['mailto:','tel:','https://wa.me/']) { const a=document.querySelector('a[href^="'+h+'"]'); if(a){a.addEventListener('click',e=>e.preventDefault(),{once:true});a.click()} } }""")
+                              events=page.evaluate("window.dataLayer.map(x=>Array.from(x)).filter(x=>x[0]==='event').map(x=>x[1])")
+                              assert events.count('page_view')==1 and 'email_click' in events and 'phone_click' in events and 'whatsapp_click' in events,events
+                              assert page.evaluate("window.dataLayer.map(x=>Array.from(x)).find(x=>x[0]==='config')[1]")=='G-BB9SWKE384'
+                              page.reload(wait_until='networkidle')
+                              assert not banner.count() and len(google)==2
+                              assert page.evaluate("window.dataLayer.map(x=>Array.from(x)).filter(x=>x[0]==='event'&&x[1]==='page_view').length")==1
+                              page.locator('[data-locale-consent-reset]').click()
+                              page.wait_for_load_state('networkidle')
+                              assert banner.is_visible() and len(google)==2 and page.evaluate('typeof window.gtag')=='undefined'
+                              assert not errors,errors
+                              consent.append({'engine':engine,'locale':loc,'width':w,'reject_no_google':True,'grant_one_pageview':True,'lead_events':events,'reload_and_reset':True})
+                          except Exception as exc:
+                              failures.append({'kind':'consent','engine':engine,'locale':loc or 'en','width':w,'error':str(exc) or repr(exc)})
+                              print('CASE_FAILURE',json.dumps(failures[-1]),flush=True)
+                          finally:
+                              if page is not None: page.close()
+                  browser.close()
+          assert len(results)==72,(len(results),failures)
+          assert len(consent)==12,(len(consent),failures)
+          print('BROWSER_QA',json.dumps(results),flush=True)
+          print('CONSENT_QA',json.dumps(consent),flush=True)
+          print('QA_FAILURES',json.dumps(failures),flush=True)
+          server.shutdown()
+          assert not failures, failures
+          PY
+      - name: Save QA screenshots only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru-zh-integrated-screenshots
+          path: /tmp/ipd-ru-zh-integration
+          if-no-files-found: warn
