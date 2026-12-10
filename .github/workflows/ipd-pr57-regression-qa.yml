@@ -24,6 +24,18 @@ jobs:
           ref: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
           fetch-depth: 0
           persist-credentials: false
+      - name: Compile isolated QA scripts before running tests
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,re,subprocess
+          raw=subprocess.check_output(["git","show",os.environ["GITHUB_SHA"]+":.github/workflows/ipd-pr57-regression-qa.yml"],text=True)
+          scripts=re.findall(r"^          python3 - <<'PY'\n([\s\S]*?)^          PY$",raw,re.M)
+          assert len(scripts)==4,len(scripts)
+          for n,code in enumerate(scripts):
+              compile('\n'.join(l[10:] for l in code.splitlines()),"qa-"+str(n),"exec")
+          print("QA_SYNTAX PASS",flush=True)
+          PY
       - name: Validate source scope and simulated merges
         shell: bash
         run: |
@@ -190,18 +202,18 @@ jobs:
                                           assert m[v]["lang"].startswith({paths[5]:"es",paths[6]:"fr",paths[7]:"de",paths[8]:"ar"}[path])
                                           if path==paths[8]:assert m[v]["dir"]=="rtl"
                                           # Validate the new in-content link to the already published service, not an external contact.
-                                  links=p.locator('a[href="/multi-day-chauffeur-ibiza/"]')
-                                  expected_text={paths[5]:"Prepara tu solicitud",paths[6]:"formulaire de préparation",paths[7]:"Anfragehilfe",paths[8]:"أداة إعداد طلب الخدمة"}[path]
-                                  link=links.filter(has_text=expected_text)
-                                  assert link.count()==1 and link.is_visible(),(engine,w,path,expected_text)
-                                  link.focus()
-                                  assert link.evaluate("e=>document.activeElement===e")
-                                  link.press("Enter")
-                                  p.wait_for_url("**/multi-day-chauffeur-ibiza/")
-                                  assert p.locator("#ipd-stay-quote").is_visible()
-                                  linkchecks+=1
-                                  keyboardchecks+=1
-                                  locales+=1
+                                          links=p.locator('a[href="/multi-day-chauffeur-ibiza/"]')
+                                          expected_text={paths[5]:"Prepara tu solicitud",paths[6]:"formulaire de préparation",paths[7]:"Anfragehilfe",paths[8]:"أداة إعداد طلب الخدمة"}[path]
+                                          link=links.filter(has_text=expected_text)
+                                          assert link.count()==1 and link.is_visible(),(engine,w,path,expected_text)
+                                          link.focus()
+                                          assert link.evaluate("e=>document.activeElement===e")
+                                          link.press("Enter")
+                                          p.wait_for_url("**/multi-day-chauffeur-ibiza/")
+                                          assert p.locator("#ipd-stay-quote").is_visible()
+                                          linkchecks+=1
+                                          keyboardchecks+=1
+                                          locales+=1
                                   if path in paths[2:4]:
                                       q={" /":"",paths[2]:"What if the yacht disembarkation time changes?",paths[3]:"Can I hire the Mercedes V-Class without a driver?"}[path]
                                       nodes=[n for s in m[v]["schemas"] for n in s.get("@graph",[s]) if n.get("@type")=="FAQPage"]
@@ -212,7 +224,7 @@ jobs:
                                       faqchecks+=1
                               layouts+=1;c.close()
                           assert m["base"]["canon"]==m["candidate"]["canon"] and m["base"]["hreflang"]==m["candidate"]["hreflang"]
-                      assert m["base"]["known"]==m["candidate"]["known"],(engine,w,path,"different baseline errors")
+                          assert m["base"]["known"]==m["candidate"]["known"],(engine,w,path,"different baseline errors")
                           assert m["candidate"]["scroll"]<=max(w+1,m["base"]["scroll"]),(engine,w,path,m["base"]["scroll"],m["candidate"]["scroll"])
                           assert all(x in m["candidate"]["links"] for x in m["base"]["links"])
                       print("QA_LAYOUT",engine,w,flush=True)
