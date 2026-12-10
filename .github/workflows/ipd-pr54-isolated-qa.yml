@@ -1,0 +1,216 @@
+name: IPD PR54 isolated QA - no deploy
+on:
+  push:
+    branches:
+      - qa/pr54-isolated-20261210-7ac093f
+    paths:
+      - .github/workflows/ipd-pr54-isolated-qa.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/pr54-isolated-20261210-7ac093f'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      BASE: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+      CANDIDATE: '7ac093f51f80fb56637bcaa6059f6f31299ebfb7'
+      LOCALE: 'fdd221a4bedc15c7b8c128bbb2664e38969f7116'
+    steps:
+      - name: Checkout exact baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source and simulate PR46 compatibility without merging
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,re,xml.etree.ElementTree as ET
+          from pathlib import Path
+          from html.parser import HTMLParser
+          base, cand, loc = [os.environ[k] for k in ("BASE","CANDIDATE","LOCALE")]
+          def git(*a): return subprocess.check_output(["git",*a])
+          assert git("rev-parse","HEAD").decode().strip()==base
+          assert git("diff","--name-only",base,cand).decode().splitlines()==["index.html"]
+          old,new=[git("show",r+":index.html").decode() for r in (base,cand)]
+          marker='<p class="section-intro">From Ibiza Airport to a private villa, yacht marina, beach club or hotel, our professional drivers provide comfortable and discreet transportation throughout Ibiza, with Ibiza Port connections for Formentera ferries.</p>'
+          extra=' For a week, a month or your entire stay, explore our <a href="/multi-day-chauffeur-ibiza/" style="color:inherit;text-underline-offset:.15em">multi-day private chauffeur service in Ibiza</a>. Coverage 24/7 can be arranged through coordinated driver shifts, subject to advance reservation and confirmed availability.'
+          assert old.count(marker)==1 and new==old.replace(marker,marker.replace("</p>",extra+"</p>"))
+          for p,n in (("sitemap.xml",99),("sitemap-priority.xml",33)):
+              a,b=[git("show",r+":"+p) for r in (base,cand)]
+              assert a==b
+              u=[e.text for e in ET.fromstring(b).findall("{*}url/{*}loc")]
+              assert len(u)==len(set(u))==n
+              if n==99: assert "https://ibizaprivatedrivers.com/multi-day-chauffeur-ibiza/" in u
+          m=git("merge-tree","--write-tree",cand,loc).decode().strip()
+          assert re.fullmatch(r"[a-f0-9]{40}",m),m
+          assert git("diff","--name-only",loc,m).decode().splitlines()==["index.html"]
+          assert git("show",m+":index.html").decode()==git("show",loc+":index.html").decode().replace(marker,marker.replace("</p>",extra+"</p>"))
+          for p,n in (("sitemap.xml",101),("sitemap-priority.xml",35)):
+              a,b=[git("show",r+":"+p) for r in (loc,m)]
+              assert a==b
+              u=[e.text for e in ET.fromstring(b).findall("{*}url/{*}loc")]
+              assert len(u)==len(set(u))==n
+          Path(os.environ["RUNNER_TEMP"],"pr54-combined-tree").write_text(m)
+          print("QA_SOURCE PASS; one paragraph only; 99/33 unchanged; PR46 compatible in local simulated tree; no branch merge")
+          PY
+      - name: Build baseline locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+      - name: Preserve baseline and overlay candidate locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr54-base"
+          git restore --source="$CANDIDATE" --staged --worktree -- .
+      - name: Build candidate locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+      - name: Preserve candidate and overlay combined tree locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr54-candidate"
+          git read-tree --reset -u "$(cat "$RUNNER_TEMP/pr54-combined-tree")"
+      - name: Build hypothetical combined tree locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+      - name: Compare build outputs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          a=Path(os.environ["RUNNER_TEMP"],"pr54-base")
+          b=Path(os.environ["RUNNER_TEMP"],"pr54-candidate")
+          c=Path("_site").resolve()
+          def files(root): return {str(p.relative_to(root)):p for p in root.rglob("*") if p.is_file()}
+          x,y=files(a),files(b)
+          assert set(x)==set(y),(len(x),len(y))
+          assert {p for p in x if x[p].read_bytes()!=y[p].read_bytes()}=={"index.html"}
+          for r in (a,b,c):
+              assert (r/"multi-day-chauffeur-ibiza/index.html").is_file()
+              assert "24/7 Private Chauffeur in Ibiza" in (r/"multi-day-chauffeur-ibiza/index.html").read_text()
+          assert (c/"ru/index.html").is_file() and (c/"zh/index.html").is_file()
+          print("QA_BUILD PASS",len(x),"baseline/candidate files; only homepage differs; hypothetical combined locale build succeeds")
+          PY
+      - name: Install local-only browser tools
+        shell: bash
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium firefox webkit
+      - name: Validate layouts links navigation and consent without external requests
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,os,threading,functools,http.server
+          from pathlib import Path
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          roots={"base":Path(os.environ["RUNNER_TEMP"],"pr54-base"),"candidate":Path(os.environ["RUNNER_TEMP"],"pr54-candidate"),"combined":Path("_site").resolve()}
+          class Local(http.server.SimpleHTTPRequestHandler):
+              def do_POST(self): self.send_error(405)
+              def log_message(self,*args): pass
+          servers={k:http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Local,directory=str(v))) for k,v in roots.items()}
+          for s in servers.values(): threading.Thread(target=s.serve_forever,daemon=True).start()
+          def new_context(b,w):
+              c=b.new_context(viewport={"width":w,"height":900},service_workers="block",accept_downloads=False)
+              def route(r):
+                  u=urlparse(r.request.url)
+                  if r.request.method=="GET" and u.hostname=="127.0.0.1" and u.port in [s.server_port for s in servers.values()]: r.continue_()
+                  else: r.abort()
+              c.route("**/*",route)
+              c.add_init_script("navigator.sendBeacon=()=>false; window.open=()=>null;")
+              return c
+          def open_page(c,v,path="/"):
+              p=c.new_page()
+              errors=[]; bad=[]
+              p.on("pageerror",lambda e: errors.append(str(e)))
+              p.on("response",lambda r: bad.append((r.url,r.status)) if urlparse(r.url).hostname=="127.0.0.1" and r.status>=400 else None)
+              root="http://127.0.0.1:"+str(servers[v].server_port)
+              res=p.goto(root+path,wait_until="load",timeout=20000)
+              assert res and res.status==200
+              return p,errors,bad,root
+          def choose(p,choice):
+              p.locator('#ipd-consent button[data-consent="'+choice+'"]').click(timeout=6000)
+              assert p.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice
+              assert p.locator("#ipd-consent").count()==0
+          def measure(p):
+              return p.evaluate("""()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,services:[...document.querySelectorAll('#services .service-card')].map(e=>{let b=e.getBoundingClientRect();return [Math.round(b.x),Math.round(b.width)]}),hrefs:[...document.querySelectorAll('a[href]')].map(e=>e.getAttribute('href'))})""")
+          flags=[]; layouts=consents=navs=links=0
+          with sync_playwright() as pw:
+              for engine in ("chromium","firefox","webkit"):
+                  browser=getattr(pw,engine).launch()
+                  for w in (320,375,390,600,768,1024,1440):
+                      results={}
+                      for v in roots:
+                          c=new_context(browser,w)
+                          p,errors,bad,root=open_page(c,v)
+                          choose(p,"denied")
+                          m=measure(p); results[v]=m
+                          if w<=1120:
+                              t=p.locator("#navToggle")
+                              assert p.locator("#navLinks").evaluate("e=>e.inert")
+                              t.click()
+                              assert t.get_attribute("aria-expanded")=="true" and not p.locator("#navLinks").evaluate("e=>e.inert")
+                              p.keyboard.press("Escape")
+                              assert t.get_attribute("aria-expanded")=="false" and t.evaluate("e=>document.activeElement===e")
+                              navs+=1
+                          a=p.locator('#services a[href="/multi-day-chauffeur-ibiza/"]')
+                          if v=="base": assert a.count()==0
+                          else:
+                              assert a.count()==1 and a.is_visible()
+                              a.scroll_into_view_if_needed()
+                              rects=a.evaluate("e=>[...e.getClientRects()].map(r=>({l:r.left,r:r.right,w:innerWidth}))")
+                              if not rects or any(r["l"]< -1 or r["r"]>r["w"]+1 for r in rects):
+                                  flags.append([engine,v,w,"link overflow",rects])
+                              a.focus()
+                              assert a.evaluate("e=>document.activeElement===e")
+                              a.press("Enter")
+                              p.wait_for_url(root+"/multi-day-chauffeur-ibiza/",timeout=12000)
+                              assert p.locator("h2").filter(has_text="24/7 Private Chauffeur in Ibiza").count()==1
+                              links+=1
+                          assert not errors and not bad,(engine,v,w,errors,bad)
+                          layouts+=1
+                          c.close()
+                      for v in ("candidate","combined"):
+                          if results[v]["scroll"]>max(w+1,results["base"]["scroll"]) or results[v]["services"]!=results["base"]["services"]:
+                              flags.append([engine,v,w,"layout regression",results["base"]["scroll"],results[v]["scroll"]])
+                      assert [x for x in results["candidate"]["hrefs"] if x!="/multi-day-chauffeur-ibiza/"]==results["base"]["hrefs"]
+                      print("QA_LAYOUT",engine,w,[(v,m["scroll"]) for v,m in results.items()],flush=True)
+                  for v in roots:
+                      for choice in ("denied","granted"):
+                          c=new_context(browser,375)
+                          p,errors,bad,root=open_page(c,v)
+                          assert p.evaluate("()=>window.dataLayer.find(x=>x[0]==='consent'&&x[1]==='default')[2].analytics_storage")=="denied"
+                          choose(p,choice)
+                          p.evaluate("""()=>{document.addEventListener('click',e=>{if(e.target.closest('a'))e.preventDefault()},true);for(const q of ['a[href*="wa.me/"]','a[href^="tel:"]','a[href^="mailto:"]']){const a=document.querySelector(q);if(a)a.click()}}""")
+                          state=p.evaluate("""()=>({events:window.dataLayer.filter(x=>x[0]==='event').map(x=>x[1]),update:window.dataLayer.filter(x=>x[0]==='consent'&&x[1]==='update').at(-1)[2].analytics_storage,available:['a[href*="wa.me/"]','a[href^="tel:"]','a[href^="mailto:"]'].map(q=>!!document.querySelector(q))})""")
+                          assert state["update"]==choice
+                          expected={"page_view"}|{n for n,exists in zip(("whatsapp_click","phone_click","email_click"),state["available"]) if exists} if choice=="granted" else set()
+                          assert set(state["events"])==expected,(engine,v,choice,state)
+                          p.reload(wait_until="load")
+                          assert p.locator("#ipd-consent").count()==0 and p.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice
+                          assert not errors and not bad,(engine,v,choice,errors,bad)
+                          consents+=1
+                          print("QA_CONSENT PASS",engine,v,choice,sorted(expected),flush=True)
+                          c.close()
+                  browser.close()
+          for s in servers.values(): s.shutdown();s.server_close()
+          print("QA_COUNTS",layouts,links,navs,consents,"flags",json.dumps(flags),flush=True)
+          assert not flags,flags
+          print("QA_RESULT PASS isolated 3-engine home QA and hypothetical PR46 compatibility; external requests blocked; no deploy",flush=True)
+          PY
