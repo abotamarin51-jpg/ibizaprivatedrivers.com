@@ -1,0 +1,221 @@
+name: IPD PR56 selector isolated QA - no deploy
+on:
+  push:
+    branches:
+      - qa/pr56-selector-20261210-4503ec7
+    paths:
+      - .github/workflows/ipd-pr56-selector-qa.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/pr56-selector-20261210-4503ec7'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      BASE: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+      HEAD_SHA: '4503ec720abd2023844d8811e417a17307048dd5'
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate exact source and simulated compatibility
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,re,xml.etree.ElementTree as ET
+          from pathlib import Path
+          base,head=[os.environ[k] for k in ("BASE","HEAD_SHA")]
+          path="multi-day-chauffeur-ibiza/index.html"
+          def git(*a): return subprocess.check_output(["git",*a])
+          assert git("rev-parse","HEAD").decode().strip()==base
+          assert git("diff","--name-only",base,head).decode().splitlines()==[path]
+          old,new=[git("show",r+":"+path).decode() for r in (base,head)]
+          css=re.search(r'\n<style id="ipd-stay-quote-style">[\s\S]*?</style>\n',new)[0]
+          script=re.search(r'\n<script id="ipd-stay-quote-script">[\s\S]*?</script>\n',new)[0]
+          markup=re.search(r'\n<div id="ipd-stay-quote"[\s\S]*?</noscript>\n',new)[0]
+          assert new.replace(css,"").replace(script,"").replace(markup,"")==old
+          assert re.findall(r'name="ipd-stay-duration" value="(\d+)"',markup)==["7","10","14","15","21","30"]
+          assert not re.search(r'\b(fetch|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|gtag|innerHTML)\b',script)
+          assert '<form' not in markup
+          js=script.split('>',1)[1].split('</script>')[0]
+          Path(os.environ["RUNNER_TEMP"],"pr56-selector.js").write_text(js)
+          for p,n in [("sitemap.xml",99),("sitemap-priority.xml",33)]:
+              a,b=[git("show",r+":"+p) for r in (base,head)]
+              assert a==b
+              u=[e.text for e in ET.fromstring(b).findall("{*}url/{*}loc")]
+              assert len(u)==len(set(u))==n
+          for target in ["fdd221a4bedc15c7b8c128bbb2664e38969f7116","7ac093f51f80fb56637bcaa6059f6f31299ebfb7","1e84971022aebeeeef90317a4f0f3822b837f969"]:
+              t=git("merge-tree","--write-tree",target,head).decode().strip()
+              assert re.fullmatch(r"[a-f0-9]{40}",t)
+              assert git("diff","--name-only",target,t).decode().splitlines()==[path]
+              assert git("show",t+":"+path).decode()==new
+          print("QA_SOURCE PASS exact reversible single-file scope, 99/33 URLs unchanged, local compatibility with PR46/54/55",flush=True)
+          PY
+      - name: Check JavaScript syntax
+        run: node --check "$RUNNER_TEMP/pr56-selector.js"
+      - name: Build baseline locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+      - name: Preserve baseline and overlay selector locally
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr56-base"
+          git restore --source="$HEAD_SHA" --staged --worktree -- multi-day-chauffeur-ibiza/index.html
+      - name: Build candidate locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'ba151121137e4e99ef277cf3524bb3546a1788c7'
+      - name: Compare build outputs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          a=Path(os.environ["RUNNER_TEMP"],"pr56-base")
+          b=Path("_site").resolve()
+          def files(root):return {str(p.relative_to(root)):p for p in root.rglob("*") if p.is_file()}
+          x,y=files(a),files(b)
+          assert set(x)==set(y)
+          assert {p for p in x if x[p].read_bytes()!=y[p].read_bytes()}=={"multi-day-chauffeur-ibiza/index.html"}
+          print("QA_BUILD PASS",len(x),"files, only selector page differs",flush=True)
+          PY
+      - name: Install local-only browser tools
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium firefox webkit
+      - name: Check selector privacy, layout, keyboard focus and fallback
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,threading,functools,http.server
+          from pathlib import Path
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          roots={"base":Path(os.environ["RUNNER_TEMP"],"pr56-base"),"candidate":Path("_site").resolve()}
+          class Local(http.server.SimpleHTTPRequestHandler):
+              def do_POST(self):self.send_error(405)
+              def log_message(self,*a):pass
+          servers={k:http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Local,directory=str(v))) for k,v in roots.items()}
+          for s in servers.values():threading.Thread(target=s.serve_forever,daemon=True).start()
+          def context(b,w,js=True,fail_clip=False):
+              c=b.new_context(viewport={"width":w,"height":900},java_script_enabled=js,service_workers="block",accept_downloads=False)
+              def route(r):
+                  u=urlparse(r.request.url)
+                  if r.request.method=="GET" and u.hostname=="127.0.0.1" and u.port in [s.server_port for s in servers.values()]:r.continue_()
+                  else:r.abort()
+              c.route("**/*",route)
+              c.add_init_script("navigator.sendBeacon=()=>false; window.open=()=>null; window.__copied=''; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{"+("throw Error('test failure')" if fail_clip else "window.__copied=t")+"}}});")
+              return c
+          def open_page(c,v):
+              p=c.new_page();err=[];bad=[]
+              p.on("pageerror",lambda e:err.append(str(e)))
+              p.on("response",lambda r:bad.append((r.url,r.status)) if urlparse(r.url).hostname=="127.0.0.1" and r.status>=400 else None)
+              root="http://127.0.0.1:"+str(servers[v].server_port)
+              res=p.goto(root+"/multi-day-chauffeur-ibiza/",wait_until="load",timeout=20000)
+              assert res and res.status==200
+              return p,err,bad
+          def consent(p,choice):
+              p.locator('#ipd-consent button[data-consent="'+choice+'"]').click(timeout=5000)
+              assert p.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice
+          def measure(p):
+              return p.evaluate("""()=>({scroll:document.documentElement.scrollWidth,headings:[...document.querySelectorAll('h1,h2')].map(e=>e.textContent),styles:[...document.querySelectorAll('h1,h2')].map(e=>[getComputedStyle(e).fontFamily,getComputedStyle(e).fontSize,getComputedStyle(e).color])})""")
+          coverage=["Selected daily hours","Full-day chauffeur","24/7 coordinated driver shifts"]
+          layouts=combos=privacy=clipboard=fallback=0
+          with sync_playwright() as pw:
+              for engine in ("chromium","firefox","webkit"):
+                  browser=getattr(pw,engine).launch()
+                  for w in (320,390,768,1440):
+                      measures={}
+                      for v in roots:
+                          c=context(browser,w)
+                          p,err,bad=open_page(c,v)
+                          consent(p,"denied")
+                          measures[v]=measure(p)
+                          if v=="candidate":
+                              sel=p.locator("#ipd-stay-quote")
+                              assert sel.is_visible()
+                              sel.scroll_into_view_if_needed()
+                              rects=sel.locator("label,input,select,button").all()
+                              for el in rects:
+                                  if el.is_visible():
+                                      box=el.bounding_box()
+                                      assert box and box["x"]>=-1 and box["x"]+box["width"]<=w+1,(engine,w,box)
+                              assert sel.locator('input[type="radio"]').count()==6
+                          assert not err and not bad,(engine,w,v,err,bad)
+                          layouts+=1;c.close()
+                      assert measures["base"]["headings"]==measures["candidate"]["headings"]
+                      assert measures["base"]["styles"]==measures["candidate"]["styles"]
+                      assert measures["candidate"]["scroll"]<=max(w+1,measures["base"]["scroll"]),(engine,w,measures)
+                      print("QA_LAYOUT",engine,w,measures["base"]["scroll"],measures["candidate"]["scroll"],flush=True)
+                  for choice in ("denied","granted"):
+                      c=context(browser,390);p,err,bad=open_page(c,"candidate");consent(p,choice)
+                      event_before=p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').length")
+                      prepare=p.locator("#ipd-stay-prepare")
+                      prepare.click()
+                      assert "select the duration" in p.locator("#ipd-stay-status").inner_text()
+                      p.locator('input[name="ipd-stay-duration"][value="7"]').check()
+                      prepare.click()
+                      assert "select your preferred" in p.locator("#ipd-stay-status").inner_text()
+                      p.locator("#ipd-stay-coverage").select_option(label=coverage[0])
+                      p.locator("#ipd-stay-passengers").fill("0")
+                      prepare.click()
+                      assert not p.locator("#ipd-stay-result").is_visible()
+                      p.locator("#ipd-stay-passengers").fill("4")
+                      p.locator("#ipd-stay-date").fill("2027-07-01")
+                      p.locator("#ipd-stay-accommodation").select_option(label="Private villa")
+                      for n in ("7","10","14","15","21","30"):
+                          for mode in coverage:
+                              p.locator('input[name="ipd-stay-duration"][value="'+n+'"]').check()
+                              p.locator("#ipd-stay-coverage").select_option(label=mode)
+                              prepare.click()
+                              msg=p.locator("#ipd-stay-message").input_value()
+                              assert "Duration: "+n+" days" in msg and "Coverage requested: "+mode in msg and "2027-07-01" in msg and "Passengers: 4" in msg
+                              assert p.locator("#ipd-stay-result").is_visible()
+                              combos+=1
+                      p.locator("#ipd-stay-copy").click()
+                      assert p.evaluate("window.__copied") == p.locator("#ipd-stay-message").input_value()
+                      clipboard+=1
+                      assert p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').length")==event_before
+                      assert p.locator('#ipd-stay-result a[href="https://wa.me/34613756211"]').count()==1
+                      assert p.locator('#ipd-stay-result a[href="mailto:info@ibizaprivatedrivers.com"]').count()==1
+                      p.evaluate("""()=>{document.addEventListener('click',e=>{if(e.target.closest('a'))e.preventDefault()},true);document.querySelectorAll('#ipd-stay-result a').forEach(a=>a.click())}""")
+                      events=p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').map(x=>[x[1],x[2]])")
+                      contacts=[x for x in events if x[0] in ("whatsapp_click","email_click")]
+                      assert len(contacts)==(2 if choice=="granted" else 0),(engine,choice,contacts)
+                      for name,data in contacts:
+                          assert data["service_intent"]=="multi_day_chauffeur" and "2027-07-01" not in data["link_url"] and "?" not in data["link_url"]
+                      assert not any(x[0]=="generate_lead" for x in events)
+                      p.locator("#ipd-stay-passengers").fill("5")
+                      assert not p.locator("#ipd-stay-result").is_visible()
+                      assert not err and not bad,(engine,choice,err,bad)
+                      privacy+=1;c.close()
+                  c=context(browser,390,fail_clip=True);p,err,bad=open_page(c,"candidate");consent(p,"denied")
+                  p.locator('input[name="ipd-stay-duration"][value="30"]').check()
+                  p.locator("#ipd-stay-coverage").select_option(label=coverage[2])
+                  p.locator("#ipd-stay-prepare").click()
+                  msg=p.locator("#ipd-stay-message")
+                  assert "Arrival date: To be confirmed" in msg.input_value()
+                  p.locator("#ipd-stay-copy").click()
+                  assert "draft is selected" in p.locator("#ipd-stay-status").inner_text()
+                  assert msg.evaluate("e=>e.selectionEnd-e.selectionStart") == len(msg.input_value())
+                  assert not err and not bad
+                  fallback+=1;c.close()
+                  c=context(browser,320,js=False);p,err,bad=open_page(c,"candidate")
+                  assert not p.locator("#ipd-stay-quote").is_visible()
+                  assert p.locator("header a.button").first.is_visible()
+                  assert p.locator("noscript p").is_visible()
+                  fallback+=1;c.close();browser.close()
+          for s in servers.values():s.shutdown();s.server_close()
+          print("QA_COUNTS",layouts,combos,privacy,clipboard,fallback,flush=True)
+          print("QA_RESULT PASS selector functional, layout, consent, no-JS and clipboard fallback; no external traffic or deployment",flush=True)
+          PY
