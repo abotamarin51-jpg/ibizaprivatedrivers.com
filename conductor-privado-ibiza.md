@@ -33,6 +33,12 @@ Consulta:
 - [Traslados a yates y marinas](/yacht-transfers/)
 - [Conductor nocturno en Ibiza](/ibiza-night-driver/)
 
+## Chófer privado durante toda tu estancia en Ibiza
+
+Puedes solicitar un chófer para 7, 10, 14, 15, 21 o 30 días, con horarios diarios acordados o cobertura 24/7 mediante turnos coordinados de conductores profesionales, siempre con reserva previa y disponibilidad confirmada. La duración no implica disponibilidad ilimitada ni un precio fijo. Indica las fechas, el alojamiento, los pasajeros y las horas de servicio que necesitas.
+
+[Prepara tu solicitud de chófer para varios días](/multi-day-chauffeur-ibiza/) (página y selector en inglés).
+
 ## Información necesaria para reservar
 
 Para recibir una respuesta útil, envía:
