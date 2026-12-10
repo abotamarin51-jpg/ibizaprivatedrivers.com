@@ -1,0 +1,254 @@
+name: IPD PR57 regression QA with baseline dependency check - no deploy
+on:
+  push:
+    branches:
+      - qa/pr57-regression-20261211-e0c9358
+    paths:
+      - .github/workflows/ipd-pr57-regression-qa.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/pr57-regression-20261211-e0c9358'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      HEAD_SHA: 'e0c9358c14f65d14dd28808c8483e3969321e9e1'
+      PR46: 'fdd221a4bedc15c7b8c128bbb2664e38969f7116'
+      PR55: '1e84971022aebeeeef90317a4f0f3822b837f969'
+    steps:
+      - name: Checkout exact baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source scope and simulated merges
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,re,json,xml.etree.ElementTree as ET
+          from pathlib import Path
+          base,head,p46,p55=[os.environ[k] for k in ("BASE","HEAD_SHA","PR46","PR55")]
+          paths={"chauffeur-service/index.html","villa-transfers/index.html","yacht-transfers/index.html","mercedes-v-class-ibiza/index.html","multi-day-chauffeur-ibiza/index.html","conductor-privado-ibiza.md","fr/chauffeur-prive-ibiza/index.html","de/privatchauffeur-ibiza/index.html","ar/private-chauffeur-ibiza/index.html"}
+          def git(*a):return subprocess.check_output(["git",*a])
+          def changed(a,b):return set(git("diff","--name-only",a,b).decode().splitlines())
+          def show(r,p):return git("show",r+":"+p)
+          def merge(a,b):
+              t=git("merge-tree","--write-tree",a,b).decode().strip()
+              assert re.fullmatch(r"[a-f0-9]{40}",t)
+              return t
+          def commit(t,a,b):return git("-c","user.name=Local QA","-c","user.email=qa@invalid.example","commit-tree",t,"-p",a,"-p",b,"-m","Simulated QA only").decode().strip()
+          assert git("rev-parse","HEAD").decode().strip()==base
+          assert changed(base,head)==paths
+          for p,n in [("sitemap.xml",99),("sitemap-priority.xml",33)]:
+              assert show(base,p)==show(head,p)
+              u=[e.text for e in ET.fromstring(show(head,p)).findall("{*}url/{*}loc")]
+              assert len(u)==len(set(u))==n
+          assert show(base,"index.html")==show(head,"index.html")
+          assert b"multi-day private chauffeur service in Ibiza" in show(head,"index.html")
+          p="multi-day-chauffeur-ibiza/index.html"
+          for pat in [rb'<div id="ipd-stay-quote"[\s\S]*?</noscript>',rb'<script id="ipd-stay-quote-script">[\s\S]*?</script>',rb'<style id="ipd-stay-quote-style">[\s\S]*?</style>']:
+              assert re.search(pat,show(base,p))[0]==re.search(pat,show(head,p))[0]
+          for p in paths:
+              a,b=[show(r,p).decode() for r in (base,head)]
+              def protected(s):return re.findall(r'<(?:link|script)\b[^>]*(?:rel="canonical"|hreflang=|src=)[^>]*>',s)
+              assert protected(a)==protected(b),p
+              def scripts(s):return [x for x in re.findall(r'<script\b[^>]*>[\s\S]*?</script>',s) if 'type="application/ld+json"' not in x]
+              assert scripts(a)==scripts(b),p
+              old=re.findall(r'<a\b[^>]*href=["\x27]([^"\x27]+)',a)
+              new=re.findall(r'<a\b[^>]*href=["\x27]([^"\x27]+)',b)
+              it=iter(new)
+              assert all(any(x==y for y in it) for x in old),p
+              for m in re.finditer(r'<script[^>]*type="application/ld\+json"[^>]*>([\s\S]*?)</script>',b):json.loads(m[1])
+              if p=="conductor-privado-ibiza.md" or p.startswith(("fr/","de/","ar/")):
+                  assert all(re.search(r'\b'+str(d)+r'\b',b) for d in (7,10,14,15,21,30))
+                  assert "/multi-day-chauffeur-ibiza/" in b
+          for target in (base,head):
+              t=merge(target,p55)
+              assert changed(target,t)=={"llms.txt","llms-full.txt"}
+              for p in ("llms.txt","llms-full.txt"):
+                  assert show(t,p)==show(p55,p)
+                  assert re.findall(rb'https?://[^\s)]+',show(base,p))==re.findall(rb'https?://[^\s)]+',show(p55,p))
+              for p in ("sitemap.xml","sitemap-priority.xml","index.html","multi-day-chauffeur-ibiza/index.html"):assert show(t,p)==show(target,p)
+          t=merge(head,p46)
+          for p in paths:assert show(t,p)==show(head,p)
+          assert b"multi-day private chauffeur service in Ibiza" in show(t,"index.html")
+          combo=commit(t,head,p46)
+          all3=merge(combo,p55)
+          assert changed(combo,all3)=={"llms.txt","llms-full.txt"}
+          print("QA_SOURCE PASS nine exact paths, selector and Home unchanged, 99/33 sitemaps unchanged",flush=True)
+          print("QA_PR55 PASS current production and PR57 compatible, combined PR46/55/57 simulation clean, no merges to branches",flush=True)
+          
+          PY
+      - name: Build baseline locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      - name: Preserve baseline and overlay candidate locally
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr57-base"
+          git restore --source="$HEAD_SHA" --staged --worktree -- .
+      - name: Build candidate locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      - name: Compare build outputs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          a=Path(os.environ["RUNNER_TEMP"],"pr57-base");b=Path("_site").resolve()
+          def files(root):return {str(p.relative_to(root)):p for p in root.rglob("*") if p.is_file()}
+          x,y=files(a),files(b)
+          expected={"chauffeur-service/index.html","villa-transfers/index.html","yacht-transfers/index.html","mercedes-v-class-ibiza/index.html","multi-day-chauffeur-ibiza/index.html","conductor-privado-ibiza/index.html","fr/chauffeur-prive-ibiza/index.html","de/privatchauffeur-ibiza/index.html","ar/private-chauffeur-ibiza/index.html"}
+          assert set(x)==set(y)
+          diff={p for p in x if x[p].read_bytes()!=y[p].read_bytes()}
+          assert diff==expected,diff
+          print("QA_BUILD PASS",len(x),"files, exactly nine changed, all other outputs identical",flush=True)
+          
+          PY
+      - name: Install local-only browser tools
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium firefox webkit
+      - name: Check layouts, localized pages, schema, consent and selector
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,re,threading,functools,http.server
+          from pathlib import Path
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          paths=["/chauffeur-service/","/villa-transfers/","/yacht-transfers/","/mercedes-v-class-ibiza/","/multi-day-chauffeur-ibiza/","/conductor-privado-ibiza/","/fr/chauffeur-prive-ibiza/","/de/privatchauffeur-ibiza/","/ar/private-chauffeur-ibiza/"]
+          roots={"base":Path(os.environ["RUNNER_TEMP"],"pr57-base"),"candidate":Path("_site").resolve()}
+          class Local(http.server.SimpleHTTPRequestHandler):
+              def do_POST(self):self.send_error(405)
+              def log_message(self,*a):pass
+          servers={k:http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Local,directory=str(v))) for k,v in roots.items()}
+          for s in servers.values():threading.Thread(target=s.serve_forever,daemon=True).start()
+          def new_context(b,w,js=True,clip_fail=False):
+              c=b.new_context(viewport={"width":w,"height":900},java_script_enabled=js,service_workers="block",accept_downloads=False)
+              def route(r):
+                  u=urlparse(r.request.url)
+                  if r.request.method=="GET" and u.hostname=="127.0.0.1" and u.port in [s.server_port for s in servers.values()]:r.continue_()
+                  else:r.abort()
+              c.route("**/*",route)
+              c.add_init_script("navigator.sendBeacon=()=>false; window.open=()=>null; window.__copied=''; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{"+("throw Error('test failure')" if clip_fail else "window.__copied=t")+"}}});")
+              return c
+          def openpage(c,v,path):
+              p=c.new_page();err=[];bad=[]
+              p.on("pageerror",lambda e:err.append(str(e)))
+              p.on("response",lambda r:bad.append((r.url,r.status)) if urlparse(r.url).hostname=="127.0.0.1" and r.status>=400 else None)
+              root="http://127.0.0.1:"+str(servers[v].server_port)
+              res=p.goto(root+path,wait_until="load",timeout=20000)
+              assert res and res.status==200,(path,v)
+              return p,err,bad
+          def consent(p,choice):
+              p.locator('#ipd-consent button[data-consent="'+choice+'"]').click(timeout=5000)
+              assert p.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice
+          def measure(p):
+              return p.evaluate("""()=>({scroll:document.documentElement.scrollWidth,lang:document.documentElement.lang,dir:document.documentElement.dir,h1:document.querySelectorAll('h1').length,canon:document.querySelector('link[rel=canonical]')?.getAttribute('href'),hreflang:[...document.querySelectorAll('link[hreflang]')].map(e=>[e.hreflang,e.getAttribute('href')]),links:[...document.querySelectorAll('a[href]')].map(a=>a.getAttribute('href')),schemas:[...document.querySelectorAll('script[type="application/ld+json"]')].map(s=>JSON.parse(s.textContent))})""")
+          layouts=locales=faqchecks=contactchecks=selectorchecks=linkchecks=keyboardchecks=0
+          known=[]
+          def check_errors(err,bad,engine,path,variant,w):
+              # The Spanish production layout calls anchors.add() after loading anchor-js from a CDN.
+              # External requests are deliberately blocked, so report the existing error, do not hide it.
+              expected=[e for e in err if path==paths[5] and re.search(r'(anchors is not defined|Can.t find variable: anchors)',e)]
+              rest=[e for e in err if e not in expected]
+              if expected:
+                  known.append([engine,path,variant,w,expected])
+              assert not rest and not bad,(engine,w,path,variant,rest,bad)
+              return sorted(expected)
+          with sync_playwright() as pw:
+              for engine in ("chromium","firefox","webkit"):
+                  b=getattr(pw,engine).launch()
+                  for w in (320,390,768,1440):
+                      for path in paths:
+                          m={}
+                          for v in roots:
+                              c=new_context(b,w);p,err,bad=openpage(c,v,path);consent(p,"denied")
+                              m[v]=measure(p)
+                              m[v]["known"]=check_errors(err,bad,engine,path,v,w)
+                              if v=="candidate":
+                                  assert m[v]["canon"]=="https://ibizaprivatedrivers.com"+path
+                                  assert m[v]["h1"]==1,(path,m[v]["h1"])
+                                  if path in paths[4:]:
+                                      body=p.locator("body").inner_text()
+                                      assert all(re.search(r'\b'+str(d)+r'\b',body) for d in (7,10,14,15,21,30)),(engine,path)
+                                      if path!=paths[4]:
+                                          link=p.locator('a[href="/multi-day-chauffeur-ibiza/"]').last
+                                          assert link.count()==1
+                                          assert m[v]["lang"].startswith({paths[5]:"es",paths[6]:"fr",paths[7]:"de",paths[8]:"ar"}[path])
+                                          if path==paths[8]:assert m[v]["dir"]=="rtl"
+                                          # Validate the new in-content link to the already published service, not an external contact.
+                                  links=p.locator('a[href="/multi-day-chauffeur-ibiza/"]')
+                                  expected_text={paths[5]:"Prepara tu solicitud",paths[6]:"formulaire de préparation",paths[7]:"Anfragehilfe",paths[8]:"أداة إعداد طلب الخدمة"}[path]
+                                  link=links.filter(has_text=expected_text)
+                                  assert link.count()==1 and link.is_visible(),(engine,w,path,expected_text)
+                                  link.focus()
+                                  assert link.evaluate("e=>document.activeElement===e")
+                                  link.press("Enter")
+                                  p.wait_for_url("**/multi-day-chauffeur-ibiza/")
+                                  assert p.locator("#ipd-stay-quote").is_visible()
+                                  linkchecks+=1
+                                  keyboardchecks+=1
+                                  locales+=1
+                                  if path in paths[2:4]:
+                                      q={" /":"",paths[2]:"What if the yacht disembarkation time changes?",paths[3]:"Can I hire the Mercedes V-Class without a driver?"}[path]
+                                      nodes=[n for s in m[v]["schemas"] for n in s.get("@graph",[s]) if n.get("@type")=="FAQPage"]
+                                      f=next(n for s in nodes for n in s["mainEntity"] if n["name"]==q)
+                                      d=p.locator("details").filter(has=p.locator("summary",has_text=q))
+                                      d.locator("summary").click()
+                                      assert d.locator("p").inner_text()==f["acceptedAnswer"]["text"]
+                                      faqchecks+=1
+                              layouts+=1;c.close()
+                          assert m["base"]["canon"]==m["candidate"]["canon"] and m["base"]["hreflang"]==m["candidate"]["hreflang"]
+                      assert m["base"]["known"]==m["candidate"]["known"],(engine,w,path,"different baseline errors")
+                          assert m["candidate"]["scroll"]<=max(w+1,m["base"]["scroll"]),(engine,w,path,m["base"]["scroll"],m["candidate"]["scroll"])
+                          assert all(x in m["candidate"]["links"] for x in m["base"]["links"])
+                      print("QA_LAYOUT",engine,w,flush=True)
+                  for path in paths:
+                      for choice in ("denied","granted"):
+                          c=new_context(b,390);p,err,bad=openpage(c,"candidate",path);consent(p,choice)
+                          p.evaluate("""()=>{document.addEventListener('click',e=>{if(e.target.closest('a'))e.preventDefault()},true);const a=[...document.querySelectorAll('a[href]')].find(a=>a.href.includes('wa.me/'));if(a)a.click()}""")
+                          events=p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').map(x=>[x[1],x[2]])")
+                          contacts=[e for e in events if e[0]=="whatsapp_click"]
+                          assert len(contacts)==(1 if choice=="granted" else 0),(engine,path,choice,contacts)
+                          assert not any(e[0]=="generate_lead" for e in events)
+                          if contacts:assert contacts[0][1].get("lead_type")=="whatsapp"
+                          check_errors(err,bad,engine,path,"candidate-consent",390)
+                          contactchecks+=1;c.close()
+                  for choice in ("denied","granted"):
+                      c=new_context(b,390);p,err,bad=openpage(c,"candidate",paths[4]);consent(p,choice)
+                      before=p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').length")
+                      for n in ("7","10","14","15","21","30"):
+                          for mode in ("Selected daily hours","Full-day chauffeur","24/7 coordinated driver shifts"):
+                              p.locator('input[name="ipd-stay-duration"][value="'+n+'"]').check()
+                              p.locator("#ipd-stay-coverage").select_option(label=mode)
+                              p.locator("#ipd-stay-prepare").click()
+                              msg=p.locator("#ipd-stay-message").input_value()
+                              assert "Duration: "+n+" days" in msg and "Coverage requested: "+mode in msg
+                              selectorchecks+=1
+                      p.locator("#ipd-stay-copy").click()
+                      assert p.evaluate("window.__copied")==p.locator("#ipd-stay-message").input_value()
+                      assert p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').length")==before
+                      assert not err and not bad
+                      c.close()
+                  c=new_context(b,390,js=False);p,err,bad=openpage(c,"candidate",paths[4])
+                  assert not p.locator("#ipd-stay-quote").is_visible() and p.locator("header a.button").first.is_visible()
+                  c.close();b.close()
+          for s in servers.values():s.shutdown();s.server_close()
+          print("QA_COUNTS",layouts,locales,faqchecks,contactchecks,selectorchecks,linkchecks,keyboardchecks,flush=True)
+          print("QA_EXISTING_EXTERNAL_DEPENDENCY",json.dumps(known,ensure_ascii=False),flush=True)
+          print("QA_RESULT PASS commercial and multilingual regression QA; no external contacts or deployment",flush=True)
+          
+          PY
