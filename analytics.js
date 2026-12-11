@@ -169,13 +169,14 @@
         airport_transfer:'Hello, I would like to request an Ibiza Airport transfer.\nDate:\nFlight number:\nArrival or departure time:\nDestination:\nPassengers:\nLuggage:',
         private_aviation:'Hello, I would like to request private aviation chauffeur service in Ibiza.\nDate:\nArrival/departure details:\nMeeting point or terminal:\nDestination or itinerary:\nPassengers:\nLuggage:',
         chauffeur:'Hello, I would like to request chauffeur service in Ibiza.\nDate(s):\nStart time:\nExpected duration:\nPickup:\nItinerary/stops:\nPassengers:\nLuggage:',
-        multi_day_chauffeur:'Hello, I would like to request multi-day chauffeur service in Ibiza.\nDate(s):\nDaily start time(s):\nExpected daily hours:\nAccommodation/pickup:\nItinerary:\nPassengers:\nLuggage:',
+        multi_day_chauffeur:"Hello, I would like to request a personalised multi-day chauffeur quotation in Ibiza.\nDates:\nDuration (7, 10, 14, 15, 21, 30 days or another stay):\nCoverage (selected daily hours, full day or coordinated 24/7 driver shifts):\nAccommodation/pickup:\nItinerary:\nPassengers:\nLuggage:\nPlease confirm availability and pricing.",
         villa_transfer:'Hello, I would like to request private transport for a villa in Ibiza.\nDate:\nTime:\nPickup:\nVilla name or map pin:\nPassengers:\nLuggage:\nReturn required:',
         yacht_marina:'Hello, I would like to request yacht or marina transport in Ibiza.\nDate:\nTime:\nPickup:\nMarina / yacht / meeting point:\nDestination:\nPassengers:\nLuggage:',
         hotel_transfer:'Hello, I would like to request private hotel transport in Ibiza.\nDate:\nTime:\nHotel:\nPickup or destination:\nPassengers:\nLuggage:\nReturn required:',
         nightlife:'Hello, I would like to request private nightlife transport in Ibiza.\nDate:\nPickup time and place:\nVenue(s):\nReturn time/place:\nPassengers:',
         mercedes_v_class:'Hello, I would like to request a Mercedes-Benz V-Class in Ibiza.\nDate:\nTime:\nPickup:\nDestination or itinerary:\nPassengers:\nLuggage:',
-        b2b_international:'Hello, I would like to coordinate private transport in Ibiza for a client/guest.\nCompany or contact name:\nDate(s):\nPickup(s):\nItinerary:\nPassengers:\nVehicle requirements:'
+        b2b_international:'Hello, I would like to coordinate private transport in Ibiza for a client/guest.\nCompany or contact name:\nDate(s):\nPickup(s):\nItinerary:\nPassengers:\nVehicle requirements:',
+        international_client:"Hello, I am planning a stay in Ibiza and would like a personalised private chauffeur quotation.\nCountry of residence (optional):\nTravel dates:\nAccommodation/pickup:\nExpected service hours or itinerary:\nPassengers:\nLuggage:\nPlease confirm availability and pricing."
       },
       es: {
         general_private_transport:'Hola, quisiera solicitar transporte privado en Ibiza.\nFecha:\nHora:\nRecogida:\nDestino o itinerario:\nPasajeros:\nEquipaje:',
@@ -186,7 +187,13 @@
         villa_transfer:'Hola, quisiera solicitar transporte privado para una villa en Ibiza.\nFecha:\nHora:\nRecogida:\nNombre o ubicación de la villa:\nPasajeros:\nEquipaje:\n¿Necesita regreso?:',
         yacht_marina:'Hola, quisiera solicitar transporte para un yate o marina en Ibiza.\nFecha:\nHora:\nRecogida:\nMarina / yate / punto de encuentro:\nDestino:\nPasajeros:\nEquipaje:',
         nightlife:'Hola, quisiera solicitar transporte privado para la noche en Ibiza.\nFecha:\nHora y lugar de recogida:\nLugar(es):\nHora/lugar de regreso:\nPasajeros:',
-        mercedes_v_class:'Hola, quisiera solicitar una Mercedes-Benz V-Class en Ibiza.\nFecha:\nHora:\nRecogida:\nDestino o itinerario:\nPasajeros:\nEquipaje:'
+        mercedes_v_class:'Hola, quisiera solicitar una Mercedes-Benz V-Class en Ibiza.\nFecha:\nHora:\nRecogida:\nDestino o itinerario:\nPasajeros:\nEquipaje:',
+        private_taxi_alternative:"Hola, quisiera solicitar un conductor privado con reserva previa en Ibiza.\nFecha:\nHora:\nRecogida:\nDestino:\nPasajeros:\nEquipaje:",
+        private_aviation:"Hola, quisiera solicitar transporte terrestre con chófer para una llegada o salida de aviación privada en Ibiza.\nFecha:\nDatos de llegada o salida:\nTerminal o punto de encuentro acordado:\nDestino o itinerario:\nPasajeros:\nEquipaje:",
+        multi_day_chauffeur:"Hola, quisiera solicitar un presupuesto personalizado de chófer privado durante mi estancia en Ibiza.\nFechas:\nDuración (7, 10, 14, 15, 21, 30 días u otra duración):\nCobertura (horas diarias, jornada completa o turnos coordinados 24/7):\nAlojamiento/recogida:\nItinerario:\nPasajeros:\nEquipaje:\nPor favor, confirmen disponibilidad y precio.",
+        hotel_transfer:"Hola, quisiera solicitar transporte privado para un hotel en Ibiza.\nFecha:\nHora:\nHotel:\nRecogida o destino:\nPasajeros:\nEquipaje:\n¿Necesita regreso?:",
+        b2b_international:"Hola, quisiera coordinar transporte privado en Ibiza para un cliente o huésped.\nEmpresa y persona de contacto:\nFechas:\nRecogidas:\nItinerario:\nPasajeros:\nNecesidades de vehículos:",
+        international_client:"Hola, estoy preparando mi estancia en Ibiza y quisiera solicitar un presupuesto personalizado de chófer privado.\nPaís de residencia (opcional):\nFechas:\nAlojamiento/recogida:\nHorario o itinerario:\nPasajeros:\nEquipaje:\nPor favor, confirmen disponibilidad y precio."
       },
       fr: {
         general_private_transport:'Bonjour, je souhaite réserver un transport privé à Ibiza.\nDate :\nHeure :\nDépart :\nDestination ou itinéraire :\nPassagers :\nBagages :',
@@ -195,7 +202,15 @@
         villa_transfer:'Bonjour, je souhaite réserver un transport privé pour une villa à Ibiza.\nDate :\nHeure :\nDépart :\nNom ou localisation de la villa :\nPassagers :\nBagages :\nRetour nécessaire :',
         yacht_marina:'Bonjour, je souhaite réserver un transport pour un yacht ou une marina à Ibiza.\nDate :\nHeure :\nDépart :\nMarina / yacht / point de rendez-vous :\nDestination :\nPassagers :\nBagages :',
         nightlife:'Bonjour, je souhaite réserver un transport privé pour une soirée à Ibiza.\nDate :\nHeure et lieu de départ :\nLieu(x) :\nHeure / lieu de retour :\nPassagers :',
-        mercedes_v_class:'Bonjour, je souhaite réserver une Mercedes-Benz V-Class à Ibiza.\nDate :\nHeure :\nDépart :\nDestination ou itinéraire :\nPassagers :\nBagages :'
+        mercedes_v_class:'Bonjour, je souhaite réserver une Mercedes-Benz V-Class à Ibiza.\nDate :\nHeure :\nDépart :\nDestination ou itinéraire :\nPassagers :\nBagages :',
+        private_driver:"Bonjour, je souhaite demander un devis pour un chauffeur privé à Ibiza.\nDate :\nHeure :\nLieu de prise en charge :\nDestination ou itinéraire :\nPassagers :\nBagages :",
+        private_transfer:"Bonjour, je souhaite demander un transfert privé à Ibiza.\nDate :\nHeure :\nLieu de prise en charge :\nDestination :\nPassagers :\nBagages :",
+        private_taxi_alternative:"Bonjour, je souhaite demander un chauffeur privé sur réservation à Ibiza.\nDate :\nHeure :\nLieu de prise en charge :\nDestination :\nPassagers :\nBagages :",
+        private_aviation:"Bonjour, je souhaite organiser un transfert terrestre avec chauffeur pour une arrivée ou un départ en aviation privée à Ibiza.\nDate :\nInformations d’arrivée ou de départ :\nTerminal ou point de rendez-vous convenu :\nDestination ou itinéraire :\nPassagers :\nBagages :",
+        multi_day_chauffeur:"Bonjour, je souhaite demander un devis personnalisé pour un chauffeur privé pendant mon séjour à Ibiza.\nDates :\nDurée (7, 10, 14, 15, 21, 30 jours ou autre durée) :\nService (horaires quotidiens, journée complète ou chauffeurs en relais 24 h/24 et 7 j/7) :\nHébergement/lieu de prise en charge :\nItinéraire :\nPassagers :\nBagages :\nMerci de confirmer les disponibilités et le tarif.",
+        hotel_transfer:"Bonjour, je souhaite organiser un transport privé pour un hôtel à Ibiza.\nDate :\nHeure :\nHôtel :\nLieu de prise en charge ou destination :\nPassagers :\nBagages :\nRetour nécessaire :",
+        b2b_international:"Bonjour, je souhaite coordonner un transport privé à Ibiza pour un client ou un hôte.\nSociété et personne de contact :\nDates :\nLieux de prise en charge :\nItinéraire :\nPassagers :\nBesoins en véhicules :",
+        international_client:"Bonjour, je prépare mon séjour à Ibiza et souhaite demander un devis personnalisé pour un chauffeur privé.\nPays de résidence (facultatif) :\nDates du séjour :\nHébergement/lieu de prise en charge :\nHoraires ou itinéraire :\nPassagers :\nBagages :\nMerci de confirmer les disponibilités et le tarif."
       },
       de: {
         general_private_transport:'Hallo, ich möchte privaten Transport in Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholung:\nZiel oder Route:\nPassagiere:\nGepäck:',
@@ -204,7 +219,15 @@
         villa_transfer:'Hallo, ich möchte einen privaten Transfer zu oder von einer Villa in Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholung:\nVilla / Karten-Pin:\nPassagiere:\nGepäck:\nRückfahrt benötigt:',
         yacht_marina:'Hallo, ich möchte einen Yacht- oder Marina-Transfer in Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholung:\nMarina / Yacht / Treffpunkt:\nZiel:\nPassagiere:\nGepäck:',
         nightlife:'Hallo, ich möchte einen privaten Nachtleben-Transfer in Ibiza anfragen.\nDatum:\nAbholzeit und Ort:\nLocation(s):\nRückfahrt Zeit/Ort:\nPassagiere:',
-        mercedes_v_class:'Hallo, ich möchte eine Mercedes-Benz V-Class in Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholung:\nZiel oder Route:\nPassagiere:\nGepäck:'
+        mercedes_v_class:'Hallo, ich möchte eine Mercedes-Benz V-Class in Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholung:\nZiel oder Route:\nPassagiere:\nGepäck:',
+        private_driver:"Guten Tag, ich möchte ein Angebot für einen Privatchauffeur auf Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholort:\nZiel oder Route:\nPassagiere:\nGepäck:",
+        private_transfer:"Guten Tag, ich möchte einen privaten Transfer auf Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholort:\nZiel:\nPassagiere:\nGepäck:",
+        private_taxi_alternative:"Guten Tag, ich möchte einen vorab reservierten Privatchauffeur auf Ibiza anfragen.\nDatum:\nUhrzeit:\nAbholort:\nZiel:\nPassagiere:\nGepäck:",
+        private_aviation:"Guten Tag, ich möchte einen Chauffeurtransfer für die Ankunft oder den Abflug mit einem Privatflug auf Ibiza anfragen.\nDatum:\nAnkunfts- oder Abflugdaten:\nVereinbartes Terminal oder Treffpunkt:\nZiel oder Route:\nPassagiere:\nGepäck:",
+        multi_day_chauffeur:"Guten Tag, ich möchte ein individuelles Angebot für einen Privatchauffeur während meines Aufenthalts auf Ibiza anfragen.\nReisedaten:\nDauer (7, 10, 14, 15, 21, 30 Tage oder anderer Zeitraum):\nService (tägliche Zeitfenster, ganztägig oder koordinierte Fahrerschichten rund um die Uhr):\nUnterkunft/Abholort:\nRoute:\nPassagiere:\nGepäck:\nBitte bestätigen Sie Verfügbarkeit und Preis.",
+        hotel_transfer:"Guten Tag, ich möchte einen privaten Hoteltransfer auf Ibiza anfragen.\nDatum:\nUhrzeit:\nHotel:\nAbholort oder Ziel:\nPassagiere:\nGepäck:\nRückfahrt benötigt:",
+        b2b_international:"Guten Tag, ich möchte privaten Transport auf Ibiza für einen Kunden oder Gast koordinieren.\nUnternehmen und Ansprechpartner:\nReisedaten:\nAbholorte:\nRoute:\nPassagiere:\nFahrzeugbedarf:",
+        international_client:"Guten Tag, ich plane meinen Aufenthalt auf Ibiza und möchte ein individuelles Angebot für einen Privatchauffeur anfragen.\nWohnsitzland (optional):\nReisedaten:\nUnterkunft/Abholort:\nServicezeiten oder Route:\nPassagiere:\nGepäck:\nBitte bestätigen Sie Verfügbarkeit und Preis."
       },
       ar: {
         general_private_transport:'مرحباً، أود طلب نقل خاص في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nالوجهة أو البرنامج:\nعدد الركاب:\nالأمتعة:',
@@ -213,7 +236,15 @@
         villa_transfer:'مرحباً، أود طلب نقل خاص إلى أو من فيلا في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nاسم الفيلا أو رابط الموقع:\nعدد الركاب:\nالأمتعة:\nهل توجد رحلة عودة:',
         yacht_marina:'مرحباً، أود طلب نقل إلى يخت أو مارينا في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nالمارينا / اليخت / نقطة اللقاء:\nالوجهة:\nعدد الركاب:\nالأمتعة:',
         nightlife:'مرحباً، أود طلب نقل خاص للسهرات في إيبيزا.\nالتاريخ:\nوقت ومكان الاستلام:\nالمكان/الأماكن:\nوقت ومكان العودة:\nعدد الركاب:',
-        mercedes_v_class:'مرحباً، أود طلب Mercedes-Benz V-Class في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nالوجهة أو البرنامج:\nعدد الركاب:\nالأمتعة:'
+        mercedes_v_class:'مرحباً، أود طلب Mercedes-Benz V-Class في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nالوجهة أو البرنامج:\nعدد الركاب:\nالأمتعة:',
+        private_driver:"مرحباً، أود طلب عرض سعر لخدمة سائق خاص في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nالوجهة أو البرنامج:\nعدد الركاب:\nالأمتعة:",
+        private_transfer:"مرحباً، أود طلب خدمة نقل خاص في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nالوجهة:\nعدد الركاب:\nالأمتعة:",
+        private_taxi_alternative:"مرحباً، أود طلب سائق خاص بالحجز المسبق في إيبيزا.\nالتاريخ:\nالوقت:\nمكان الاستلام:\nالوجهة:\nعدد الركاب:\nالأمتعة:",
+        private_aviation:"مرحباً، أود ترتيب خدمة نقل بري مع سائق خاص عند الوصول أو المغادرة عبر الطيران الخاص في إيبيزا.\nالتاريخ:\nبيانات الوصول أو المغادرة:\nالمحطة أو نقطة اللقاء المتفق عليها:\nالوجهة أو البرنامج:\nعدد الركاب:\nالأمتعة:",
+        multi_day_chauffeur:"مرحباً، أود طلب عرض سعر مخصص لخدمة سائق خاص طوال إقامتي في إيبيزا.\nالتواريخ:\nالمدة (7 أو 10 أو 14 أو 15 أو 21 أو 30 يوماً أو مدة أخرى):\nالخدمة (ساعات يومية محددة، يوم كامل أو مناوبات سائقين منسقة على مدار الساعة):\nالإقامة/مكان الاستلام:\nبرنامج الرحلة:\nعدد الركاب:\nالأمتعة:\nيرجى تأكيد التوفر والسعر.",
+        hotel_transfer:"مرحباً، أود طلب خدمة نقل خاص من الفندق أو إليه في إيبيزا.\nالتاريخ:\nالوقت:\nالفندق:\nمكان الاستلام أو الوجهة:\nعدد الركاب:\nالأمتعة:\nهل توجد رحلة عودة؟",
+        b2b_international:"مرحباً، أود تنسيق خدمة نقل خاص في إيبيزا لأحد العملاء أو الضيوف.\nالشركة والشخص المسؤول عن التواصل:\nالتواريخ:\nأماكن الاستلام:\nبرنامج الرحلة:\nعدد الركاب:\nمتطلبات المركبات:",
+        international_client:"مرحباً، أخطط لإقامتي في إيبيزا وأود طلب عرض سعر مخصص لخدمة سائق خاص.\nبلد الإقامة (اختياري):\nتواريخ السفر:\nالإقامة/مكان الاستلام:\nساعات الخدمة أو البرنامج:\nعدد الركاب:\nالأمتعة:\nيرجى تأكيد التوفر والسعر."
       }
     };
 
@@ -226,8 +257,16 @@
     return messages[key][intent] || messages[key].general_private_transport || messages.en[intent] || messages.en.general_private_transport;
   }
 
+  // Keep the template routing independent of the analytics classification.
+  function whatsappIntentForPath() {
+    var path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+    if (/^\/(?:fr\/transfert-jet-prive-ibiza|de\/privatjet-transfer-ibiza|ar\/private-jet-transfer-ibiza)$/.test(path)) return 'private_aviation';
+    if (path === '/international-private-clients-ibiza' || /^\/(?:blog\/private-driver-ibiza-usa-uk-travel-guide-2026|fr\/guides\/chauffeur-prive-ibiza-france-suisse-monaco-2026|de\/guides\/privatchauffeur-ibiza-deutschland-schweiz-2026|ar\/guides\/chauffeur-ibiza-uae-saudi-qatar-kuwait-2026)$/.test(path)) return 'international_client';
+    return serviceIntentForPath();
+  }
+
   function whatsappUrlForPath() {
-    return 'https://wa.me/34613756211?text=' + encodeURIComponent(whatsappMessageForIntent(serviceIntentForPath()));
+    return 'https://wa.me/34613756211?text=' + encodeURIComponent(whatsappMessageForIntent(whatsappIntentForPath()));
   }
 
   function addWhatsAppFloat() {
