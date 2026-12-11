@@ -14,7 +14,7 @@ concurrency:
 jobs:
   compare-builds:
     if: github.ref == 'refs/heads/qa/pr63-final-2026-12-11'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - name: Checkout isolated QA instructions
