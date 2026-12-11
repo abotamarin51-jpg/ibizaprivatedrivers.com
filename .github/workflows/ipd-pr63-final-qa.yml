@@ -1,0 +1,66 @@
+name: IPD PR63 isolated metadata build QA
+on:
+  push:
+    branches:
+      - qa/pr63-final-2026-12-11
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipd-pr63-isolated-metadata-qa
+  cancel-in-progress: false
+
+jobs:
+  compare-builds:
+    if: github.ref == 'refs/heads/qa/pr63-final-2026-12-11'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Checkout isolated QA instructions
+        uses: actions/checkout@v4
+        with:
+          path: qa-control
+          persist-credentials: false
+
+      - name: Checkout exact published baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 350f40537a71cf78ab08824b516b94cc353b6dfb
+          path: baseline
+          persist-credentials: false
+
+      - name: Checkout exact PR63 candidate
+        uses: actions/checkout@v4
+        with:
+          ref: 58f37f9fb9ff34cf5ddf1bc8bc1abd5648d7b1b0
+          path: candidate
+          persist-credentials: false
+
+      - name: Verify source hashes and authorized changes
+        run: python3 qa-control/.github/scripts/pr63_final_qa.py source
+
+      - name: Compile published baseline with Pages Jekyll
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: 350f40537a71cf78ab08824b516b94cc353b6dfb
+
+      - name: Compile PR63 candidate with Pages Jekyll
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./candidate
+          destination: ./built-candidate
+          build_revision: 58f37f9fb9ff34cf5ddf1bc8bc1abd5648d7b1b0
+
+      - name: Validate complete compiled trees and SEO metadata
+        run: python3 qa-control/.github/scripts/pr63_final_qa.py build
+
+      - name: Install isolated Chromium dependencies
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+
+      - name: Compare mobile and desktop layout without external contacts
+        run: python3 qa-control/.github/scripts/pr63_final_qa.py browser
