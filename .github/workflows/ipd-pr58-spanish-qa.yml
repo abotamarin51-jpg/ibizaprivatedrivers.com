@@ -1,0 +1,175 @@
+name: IPD PR58 Spanish anchor fallback QA - no deploy
+on:
+  push:
+    branches:
+      - qa/pr58-spanish-fallback-20261211-c8356d9
+    paths:
+      - .github/workflows/ipd-pr58-spanish-qa.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/pr58-spanish-fallback-20261211-c8356d9'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      BASE: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      HEAD_SHA: 'c8356d9610e388715feb541ffd7d386fb04de78d'
+      PR57: 'e0c9358c14f65d14dd28808c8483e3969321e9e1'
+      PR46: 'fdd221a4bedc15c7b8c128bbb2664e38969f7116'
+      PR55: '1e84971022aebeeeef90317a4f0f3822b837f969'
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source and compatibility
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,re,xml.etree.ElementTree as ET
+          from pathlib import Path
+          base,head,p57,p46,p55=[os.environ[k] for k in ("BASE","HEAD_SHA","PR57","PR46","PR55")]
+          path="_layouts/ipd-spanish.html"
+          def git(*a):return subprocess.check_output(["git",*a])
+          def show(r,p):return git("show",r+":"+p)
+          def diff(a,b):return set(git("diff","--name-only",a,b).decode().splitlines())
+          assert git("rev-parse","HEAD").decode().strip()==base
+          assert diff(base,head)=={path}
+          a,b=show(base,path),show(head,path)
+          assert a.count(b'<script>anchors.add();</script>')==1
+          assert b==a.replace(b'<script>anchors.add();</script>',b'<script>if (window.anchors && typeof window.anchors.add === "function") { window.anchors.add(); }</script>')
+          for p,n in [("sitemap.xml",99),("sitemap-priority.xml",33)]:
+              assert show(base,p)==show(head,p)
+              u=[e.text for e in ET.fromstring(show(head,p)).findall("{*}url/{*}loc")]
+              assert len(u)==len(set(u))==n
+          for target in (p57,p46,p55):
+              t=git("merge-tree","--write-tree",head,target).decode().strip()
+              assert re.fullmatch(r"[a-f0-9]{40}",t)
+              assert show(t,path)==b
+              if target==p57:Path(os.environ["RUNNER_TEMP"],"pr58-combo").write_text(t)
+          print("QA_SOURCE PASS exact one-line fallback, 99/33 URLs unchanged, protected drafts compatible",flush=True)
+          PY
+      - name: Build baseline locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      - name: Preserve baseline and overlay candidate
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr58-base"
+          git restore --source="$HEAD_SHA" --staged --worktree -- .
+      - name: Build candidate locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      - name: Compare build outputs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          a=Path(os.environ["RUNNER_TEMP"],"pr58-base");b=Path("_site").resolve()
+          def files(root):return {str(p.relative_to(root)):p for p in root.rglob("*") if p.is_file()}
+          x,y=files(a),files(b)
+          assert set(x)==set(y)
+          assert {p for p in x if x[p].read_bytes()!=y[p].read_bytes()}=={"conductor-privado-ibiza/index.html"}
+          print("QA_BUILD PASS",len(x),"files, only Spanish output differs",flush=True)
+          PY
+      - name: Preserve candidate and overlay combined tree
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr58-candidate"
+          git restore --source="$(cat "$RUNNER_TEMP/pr58-combo")" --staged --worktree -- .
+      - name: Build hypothetical combination with PR57
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      - name: Preserve combined output and restore candidate output
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr58-combined"
+          mv "$RUNNER_TEMP/pr58-candidate" _site
+      - name: Install browser tools
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium firefox webkit
+      - name: Check Spanish fallback and consent in three browsers
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,threading,functools,http.server,re
+          from pathlib import Path
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          roots={"base":Path(os.environ["RUNNER_TEMP"],"pr58-base"),"candidate":Path("_site").resolve(),"combined":Path(os.environ["RUNNER_TEMP"],"pr58-combined")}
+          class Local(http.server.SimpleHTTPRequestHandler):
+              def do_POST(self):self.send_error(405)
+              def log_message(self,*a):pass
+          servers={k:http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Local,directory=str(v))) for k,v in roots.items()}
+          for s in servers.values():threading.Thread(target=s.serve_forever,daemon=True).start()
+          n=contacts=links=0
+          with sync_playwright() as pw:
+              for engine in ("chromium","firefox","webkit"):
+                  browser=getattr(pw,engine).launch()
+                  for w in (320,390,1440):
+                      for mode in ("blocked","available"):
+                          for choice in ("denied","granted"):
+                              records={}
+                              for v in roots:
+                                  c=browser.new_context(viewport={"width":w,"height":900},service_workers="block",accept_downloads=False)
+                                  def route(r):
+                                      u=urlparse(r.request.url)
+                                      if r.request.method=="GET" and u.hostname=="127.0.0.1" and u.port in [s.server_port for s in servers.values()]:r.continue_()
+                                      elif mode=="available" and r.request.url=="https://cdnjs.cloudflare.com/ajax/libs/anchor-js/4.1.0/anchor.min.js":
+                                          # The real script has SRI; do not bypass it. A local init-script stub exercises the success path instead.
+                                          r.abort()
+                                      else:r.abort()
+                                  c.route("**/*",route)
+                                  c.add_init_script("navigator.sendBeacon=()=>false; window.open=()=>null; window.__anchorCalls=0;"+("window.anchors={add:()=>{window.__anchorCalls++}};" if mode=="available" else ""))
+                                  p=c.new_page();err=[];bad=[]
+                                  p.on("pageerror",lambda e:err.append(str(e)))
+                                  p.on("response",lambda r:bad.append((r.url,r.status)) if urlparse(r.url).hostname=="127.0.0.1" and r.status>=400 else None)
+                                  root="http://127.0.0.1:"+str(servers[v].server_port)
+                                  res=p.goto(root+"/conductor-privado-ibiza/",wait_until="load",timeout=20000)
+                                  assert res and res.status==200
+                                  p.locator('#ipd-consent button[data-consent="'+choice+'"]').click()
+                                  assert p.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice
+                                  expect=v=="base" and mode=="blocked"
+                                  if expect:assert len(err)==1 and re.search(r'(anchors is not defined|Can.t find variable: anchors)',err[0]),err
+                                  else:assert not err,err
+                                  assert not bad,bad
+                                  assert p.evaluate("window.__anchorCalls")==int(mode=="available")
+                                  records[v]=p.evaluate("""()=>({scroll:document.documentElement.scrollWidth,title:document.title,canonical:document.querySelector('link[rel=canonical]')?.href,headings:[...document.querySelectorAll('h1,h2,h3')].map(e=>[e.textContent,e.id]),links:[...document.querySelectorAll('a[href]')].map(e=>e.getAttribute('href'))})""")
+                                  assert records[v]["canonical"]=="https://ibizaprivatedrivers.com/conductor-privado-ibiza/"
+                                  p.evaluate("""()=>{document.addEventListener('click',e=>{if(e.target.closest('a'))e.preventDefault()},true);document.querySelector('a[href*="wa.me/"]').click()}""")
+                                  ev=p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').map(x=>[x[1],x[2]])")
+                                  wa=[x for x in ev if x[0]=="whatsapp_click"]
+                                  assert len(wa)==int(choice=="granted")
+                                  assert not any(x[0]=="generate_lead" for x in ev)
+                                  if wa:assert wa[0][1]["lead_type"]=="whatsapp"
+                                  contacts+=1
+                                  if v=="combined":
+                                      # New PR57 link works with both library states. Clear the click preventer using a fresh navigation.
+                                      p.reload(wait_until="load")
+                                      a=p.locator('a[href="/multi-day-chauffeur-ibiza/"]').filter(has_text="Prepara tu solicitud")
+                                      assert a.count()==1 and a.is_visible()
+                                      a.focus();a.press("Enter");p.wait_for_url("**/multi-day-chauffeur-ibiza/")
+                                      assert p.locator("#ipd-stay-quote").is_visible()
+                                      links+=1
+                                  n+=1;c.close()
+                              assert records["base"]==records["candidate"],(engine,w,mode,choice,records)
+                              assert records["combined"]["scroll"]<=max(w+1,records["base"]["scroll"])
+                  browser.close()
+          for s in servers.values():s.shutdown();s.server_close()
+          print("QA_COUNTS",n,contacts,links,flush=True)
+          print("QA_RESULT PASS missing-library fallback and simulated available-library behavior; baseline design preserved; combined PR57 link; no deploy",flush=True)
+          PY
