@@ -1,0 +1,117 @@
+name: IPD PR55 selector reference consistency QA - no deploy
+on:
+  push:
+    branches:
+      - qa/pr55-selector-20261211-1035d00
+    paths:
+      - .github/workflows/ipd-pr55-selector-qa.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/pr55-selector-20261211-1035d00'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      BASE: '32037898c59b31271c0ad3f3026a118e3363f5d8'
+      HEAD_SHA: '1035d007e12aa1673c360fb5170af96f9b3a2f7b'
+      OLD_HEAD: '1e84971022aebeeeef90317a4f0f3822b837f969'
+      PR46: 'fdd221a4bedc15c7b8c128bbb2664e38969f7116'
+      PR57: 'e0c9358c14f65d14dd28808c8483e3969321e9e1'
+    steps:
+      - name: Checkout exact production baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '32037898c59b31271c0ad3f3026a118e3363f5d8'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate references and simulated merges
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,re,xml.etree.ElementTree as ET
+          from pathlib import Path
+          base,head,old,p46,p57=[os.environ[k] for k in ("BASE","HEAD_SHA","OLD_HEAD","PR46","PR57")]
+          def git(*a):return subprocess.check_output(["git",*a])
+          def show(r,p):return git("show",r+":"+p)
+          def diff(a,b):return set(git("diff","--name-only",a,b).decode().splitlines())
+          def merge(a,b):
+              t=git("merge-tree","--write-tree",a,b).decode().strip()
+              assert re.fullmatch(r"[a-f0-9]{40}",t)
+              return t
+          def commit(t,a,b):return git("-c","user.name=Local QA","-c","user.email=qa@invalid.example","commit-tree",t,"-p",a,"-p",b,"-m","Simulated QA only").decode().strip()
+          paths={"llms.txt","llms-full.txt"}
+          assert git("rev-parse","HEAD").decode().strip()==base
+          assert diff(old,head)==paths
+          tree=merge(base,head)
+          assert diff(base,tree)==paths
+          Path(os.environ["RUNNER_TEMP"],"pr55-tree").write_text(tree)
+          for p,count in (("llms.txt",71),("llms-full.txt",94)):
+              a,b,c=[show(r,p).decode("utf-8") for r in (base,old,head)]
+              assert show(tree,p)==c.encode()
+              urls=lambda s:re.findall(r'https?://[^\s)]+',s)
+              assert len(urls(c))==count and urls(a)==urls(b)==urls(c)
+              assert re.findall(r'Last updated:[^\n]+',b)==re.findall(r'Last updated:[^\n]+',c)
+              assert c.count("7, 10, 14, 15, 21 or 30 days")==1
+              assert "The selector does not store or transmit the answers, send an enquiry automatically or confirm a booking." in c
+              assert "applicable driving and rest requirements" in c and "confirmed driver and vehicle availability" in c
+              assert "selected daily hours, full-day chauffeur or coordinated 24/7 driver shifts" in c
+              assert "optional arrival date, passenger count and accommodation" in c
+          for p,n in (("sitemap.xml",99),("sitemap-priority.xml",33)):
+              assert show(base,p)==show(tree,p)
+              u=[e.text for e in ET.fromstring(show(tree,p)).findall("{*}url/{*}loc")]
+              assert len(u)==len(set(u))==n
+          for p in ("index.html","multi-day-chauffeur-ibiza/index.html","_layouts/ipd-spanish.html","services/index.html","services/private-driver-ibiza.html"):assert show(base,p)==show(tree,p)
+          selector=show(base,"multi-day-chauffeur-ibiza/index.html").decode()
+          for d in (7,10,14,15,21,30):assert 'value="'+str(d)+'"' in selector
+          for v in ("Selected daily hours","Full-day chauffeur","24/7 coordinated driver shifts","The selector does not store or transmit your answers."):assert v in selector
+          combo=commit(tree,base,head)
+          for target in (p46,p57):
+              t=merge(combo,target)
+              for p in paths:assert show(t,p)==show(head,p)
+              assert b"multi-day private chauffeur service in Ibiza" in show(t,"index.html")
+              for p in ("services/index.html","services/private-driver-ibiza.html","_layouts/ipd-spanish.html"):assert show(t,p)==show(base,p)
+              if target==p57:assert show(t,"multi-day-chauffeur-ibiza/index.html")==show(p57,"multi-day-chauffeur-ibiza/index.html")
+              else:
+                  for p,n in (("sitemap.xml",101),("sitemap-priority.xml",35)):
+                      prev={e.text for e in ET.fromstring(show(base,p)).findall("{*}url/{*}loc")}
+                      new={e.text for e in ET.fromstring(show(t,p)).findall("{*}url/{*}loc")}
+                      assert len(new)==n and prev<=new
+              combo=commit(t,combo,target)
+          print("QA_SOURCE PASS exact two reference files; 71+94 URL references, dates, selector facts and 99/33 URLs unchanged",flush=True)
+          print("QA_COMPAT PASS protected PR46 and PR57 combined locally with current published main",flush=True)
+          PY
+      - name: Build baseline locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: '32037898c59b31271c0ad3f3026a118e3363f5d8'
+      - name: Preserve baseline and overlay exact draft
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr55-base"
+          git restore --source="$(cat "$RUNNER_TEMP/pr55-tree")" --staged --worktree -- .
+      - name: Build candidate locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: '32037898c59b31271c0ad3f3026a118e3363f5d8'
+      - name: Compare build outputs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          a=Path(os.environ["RUNNER_TEMP"],"pr55-base");b=Path("_site").resolve()
+          def files(root):return {str(p.relative_to(root)):p for p in root.rglob("*") if p.is_file()}
+          x,y=files(a),files(b)
+          assert set(x)==set(y)
+          assert {p for p in x if x[p].read_bytes()!=y[p].read_bytes()}=={"llms.txt","llms-full.txt"}
+          for p in ("llms.txt","llms-full.txt"):
+              assert b"7, 10, 14, 15, 21 or 30 days" in y[p].read_bytes()
+          print("QA_BUILD PASS",len(x),"files, only llms.txt and llms-full.txt differ",flush=True)
+          print("QA_RESULT PASS no deployment, no external communications",flush=True)
+          PY
