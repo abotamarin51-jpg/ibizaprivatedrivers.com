@@ -1,0 +1,224 @@
+name: IPD PR59 guide and service directory QA - no deploy
+on:
+  push:
+    branches:
+      - qa/pr59-guides-services-20261211-e87960e
+    paths:
+      - .github/workflows/ipd-pr59-guides-services-qa.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/pr59-guides-services-20261211-e87960e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      BASE: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      HEAD_SHA: 'e87960e553f919a40a0299de5acd93a9f97a46b3'
+      PR46: 'fdd221a4bedc15c7b8c128bbb2664e38969f7116'
+      PR55: '1e84971022aebeeeef90317a4f0f3822b837f969'
+      PR57: 'e0c9358c14f65d14dd28808c8483e3969321e9e1'
+      PR58: 'c8356d9610e388715feb541ffd7d386fb04de78d'
+    steps:
+      - name: Checkout exact baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source and simulated compatibility
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,re,json,xml.etree.ElementTree as ET
+          base,head=[os.environ[k] for k in ("BASE","HEAD_SHA")]
+          p46,p55,p57,p58=[os.environ[k] for k in ("PR46","PR55","PR57","PR58")]
+          paths={"blog/private-driver-ibiza-usa-uk-travel-guide-2026/index.html","services/index.html","services/private-driver-ibiza.html","fr/index.html","de/index.html","ar/index.html"}
+          labels={"fr/index.html":"Guide France · Suisse · Monaco 2027 →","de/index.html":"Guide Deutschland · Schweiz 2027 →","ar/index.html":"دليل الإمارات · السعودية · قطر · الكويت 2027 ←"}
+          def git(*a):return subprocess.check_output(["git",*a])
+          def show(r,p):return git("show",r+":"+p)
+          def diff(a,b):return set(git("diff","--name-only",a,b).decode().splitlines())
+          def merge(a,b):
+              t=git("merge-tree","--write-tree",a,b).decode().strip()
+              assert re.fullmatch(r"[a-f0-9]{40}",t)
+              return t
+          def commit(t,a,b):return git("-c","user.name=Local QA","-c","user.email=qa@invalid.example","commit-tree",t,"-p",a,"-p",b,"-m","Simulated QA only").decode().strip()
+          assert git("rev-parse","HEAD").decode().strip()==base
+          assert diff(base,head)==paths
+          for p,n in [("sitemap.xml",99),("sitemap-priority.xml",33)]:
+              assert show(base,p)==show(head,p)
+              u=[e.text for e in ET.fromstring(show(head,p)).findall("{*}url/{*}loc")]
+              assert len(u)==len(set(u))==n
+          for p in ("index.html","multi-day-chauffeur-ibiza/index.html","analytics.js","_layouts/ipd-spanish.html"):assert show(base,p)==show(head,p)
+          for p in paths:
+              a,b=[show(r,p).decode() for r in (base,head)]
+              def protected(s):return re.findall(r'<(?:link|script)\b[^>]*(?:rel="canonical"|hreflang=|src=)[^>]*>',s)
+              assert protected(a)==protected(b),p
+              def scripts(s):return [x for x in re.findall(r'<script\b[^>]*>[\s\S]*?</script>',s) if 'type="application/ld+json"' not in x]
+              assert scripts(a)==scripts(b),p
+              assert re.findall(r'<style\b[^>]*>[\s\S]*?</style>',a)==re.findall(r'<style\b[^>]*>[\s\S]*?</style>',b)
+              old=re.findall(r'<a\b[^>]*href=["\x27]([^"\x27]+)',a)
+              new=re.findall(r'<a\b[^>]*href=["\x27]([^"\x27]+)',b)
+              it=iter(new)
+              assert all(any(x==y for y in it) for x in old),p
+              for m in re.finditer(r'<script[^>]*type="application/ld\+json"[^>]*>([\s\S]*?)</script>',b):json.loads(m[1])
+              assert re.findall(r'"date(?:Published|Modified)"\s*:\s*"[^"]+"',a)==re.findall(r'"date(?:Published|Modified)"\s*:\s*"[^"]+"',b),p
+              if p in labels:assert b==a.replace(labels[p].replace("2027","2026"),labels[p])
+          # PR55 retains references, exact draft contents, and dates for later authorized release
+          for p in ("llms.txt","llms-full.txt"):
+              assert re.findall(rb'https?://[^\s)]+',show(base,p))==re.findall(rb'https?://[^\s)]+',show(p55,p))
+          for target in (p46,p55,p57,p58):
+              t=merge(head,target)
+              for p in paths-labels.keys():assert show(t,p)==show(head,p)
+              for p,label in labels.items():assert label.encode() in show(t,p)
+              if target==p55:assert diff(head,t)=={"llms.txt","llms-full.txt"}
+          # simulated sequential integration, no refs changed
+          combo=head
+          for target in (p58,p57,p55,p46):
+              t=merge(combo,target)
+              combo=commit(t,combo,target)
+          for p,label in labels.items():assert label.encode() in show(combo,p)
+          for p in paths-labels.keys():assert show(combo,p)==show(head,p)
+          for p in ("llms.txt","llms-full.txt"):assert show(combo,p)==show(p55,p)
+          assert b"multi-day private chauffeur service in Ibiza" in show(combo,"index.html")
+          assert show(combo,"multi-day-chauffeur-ibiza/index.html")==show(p57,"multi-day-chauffeur-ibiza/index.html")
+          for p,n in [("sitemap.xml",101),("sitemap-priority.xml",35)]:
+              original={e.text for e in ET.fromstring(show(base,p)).findall("{*}url/{*}loc")}
+              merged={e.text for e in ET.fromstring(show(combo,p)).findall("{*}url/{*}loc")}
+              assert len(merged)==n and original<=merged
+          print("QA_SOURCE PASS exact six paths, all original 99/33 URLs, scripts, styles, dates and links preserved",flush=True)
+          print("QA_COMPAT PASS PR46/55/57/58 separately and combined locally; hypothetical PR46 additions only, no publishing",flush=True)
+          print("QA_PR55 PASS all original URL references and draft text preserved",flush=True)
+          PY
+      - name: Build baseline locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      - name: Preserve baseline and overlay exact draft
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" _site
+          mv _site "$RUNNER_TEMP/pr59-base"
+          git restore --source="$HEAD_SHA" --staged --worktree -- .
+      - name: Build candidate locally
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: .
+          destination: ./_site
+          build_revision: 'b3ac421a6fe62cd06c162b0ea4e2ef924d52a31d'
+      - name: Compare build outputs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          a=Path(os.environ["RUNNER_TEMP"],"pr59-base");b=Path("_site").resolve()
+          def files(root):return {str(p.relative_to(root)):p for p in root.rglob("*") if p.is_file()}
+          x,y=files(a),files(b)
+          expected={"blog/private-driver-ibiza-usa-uk-travel-guide-2026/index.html","services/index.html","services/private-driver-ibiza.html","fr/index.html","de/index.html","ar/index.html"}
+          assert set(x)==set(y)
+          assert {p for p in x if x[p].read_bytes()!=y[p].read_bytes()}==expected
+          print("QA_BUILD PASS",len(x),"files, six expected outputs only",flush=True)
+          PY
+      - name: Install local-only browser tools
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium firefox webkit
+      - name: Check guide links, mobile layout and consent
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,re,threading,functools,http.server
+          from pathlib import Path
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          paths=["/blog/private-driver-ibiza-usa-uk-travel-guide-2026/","/services/","/services/private-driver-ibiza.html","/fr/","/de/","/ar/"]
+          links={
+          paths[0]:("/multi-day-chauffeur-ibiza/","extended-stay chauffeur enquiry selector"),
+          paths[1]:("/multi-day-chauffeur-ibiza/","multi-day chauffeur service"),
+          paths[2]:("/multi-day-chauffeur-ibiza/","weekly and monthly chauffeur service"),
+          paths[3]:("/fr/guides/chauffeur-prive-ibiza-france-suisse-monaco-2026/","Guide France · Suisse · Monaco 2027"),
+          paths[4]:("/de/guides/privatchauffeur-ibiza-deutschland-schweiz-2026/","Guide Deutschland · Schweiz 2027"),
+          paths[5]:("/ar/guides/chauffeur-ibiza-uae-saudi-qatar-kuwait-2026/","دليل الإمارات · السعودية · قطر · الكويت 2027")}
+          roots={"base":Path(os.environ["RUNNER_TEMP"],"pr59-base"),"candidate":Path("_site").resolve()}
+          class Local(http.server.SimpleHTTPRequestHandler):
+              def do_POST(self):self.send_error(405)
+              def log_message(self,*a):pass
+          servers={k:http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Local,directory=str(v))) for k,v in roots.items()}
+          for s in servers.values():threading.Thread(target=s.serve_forever,daemon=True).start()
+          def context(b,w):
+              c=b.new_context(viewport={"width":w,"height":900},service_workers="block",accept_downloads=False)
+              def route(r):
+                  u=urlparse(r.request.url)
+                  if r.request.method=="GET" and u.hostname=="127.0.0.1" and u.port in [s.server_port for s in servers.values()]:r.continue_()
+                  else:r.abort()
+              c.route("**/*",route)
+              c.add_init_script("navigator.sendBeacon=()=>false; window.open=()=>null;")
+              return c
+          def openpage(c,v,path):
+              p=c.new_page();err=[];bad=[]
+              p.on("pageerror",lambda e:err.append(str(e)))
+              p.on("response",lambda r:bad.append((r.url,r.status)) if urlparse(r.url).hostname=="127.0.0.1" and r.status>=400 else None)
+              root="http://127.0.0.1:"+str(servers[v].server_port)
+              res=p.goto(root+path,wait_until="load",timeout=20000)
+              assert res and res.status==200
+              return p,err,bad
+          def consent(p,choice):
+              p.locator('#ipd-consent button[data-consent="'+choice+'"]').click(timeout=5000)
+              assert p.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice
+          def measure(p):
+              return p.evaluate("""()=>({scroll:document.documentElement.scrollWidth,lang:document.documentElement.lang,dir:document.documentElement.dir,h1:document.querySelectorAll('h1').length,canonical:document.querySelector('link[rel=canonical]')?.getAttribute('href'),hreflang:[...document.querySelectorAll('link[hreflang]')].map(e=>[e.hreflang,e.getAttribute('href')]),links:[...document.querySelectorAll('a[href]')].map(a=>a.getAttribute('href')),schemas:[...document.querySelectorAll('script[type="application/ld+json"]')].map(s=>JSON.parse(s.textContent))})""")
+          layouts=navigation=contacts=0
+          with sync_playwright() as pw:
+              for engine in ("chromium","firefox","webkit"):
+                  b=getattr(pw,engine).launch()
+                  for w in (320,390,768,1440):
+                      for path in paths:
+                          m={}
+                          for v in roots:
+                              c=context(b,w);p,err,bad=openpage(c,v,path);consent(p,"denied")
+                              m[v]=measure(p)
+                              assert not err and not bad,(engine,w,path,v,err,bad)
+                              if v=="candidate":
+                                  assert m[v]["canonical"]=="https://ibizaprivatedrivers.com"+path
+                                  assert m[v]["h1"]==1
+                                  if path in paths[:3]:
+                                      title=p.title()
+                                      if path==paths[0]:
+                                          assert "2027 Guide" in title and p.get_by_role("heading",name="A private chauffeur for a week, a month or your entire Ibiza stay").is_visible()
+                                          assert "7, 10, 14, 15, 21 or 30 days" in p.locator("body").inner_text()
+                                      elif path==paths[1]:assert title=="Ibiza Private Transport Services | Choose Your Chauffeur"
+                                      elif path==paths[2]:assert title=="Personal Driver Ibiza | Tailored Private Itineraries"
+                                  if path=="/ar/":assert m[v]["dir"]=="rtl"
+                                  target,label=links[path]
+                                  a=p.locator('a[href="'+target+'"]').filter(has_text=label)
+                                  assert a.count()==1 and a.is_visible(),(engine,w,path,label,a.count())
+                                  a.focus();assert a.evaluate("e=>document.activeElement===e")
+                                  a.press("Enter");p.wait_for_url("**"+target)
+                                  if target=="/multi-day-chauffeur-ibiza/":assert p.locator("#ipd-stay-quote").is_visible()
+                                  else:assert "2027" in p.title()
+                                  assert not err and not bad,(engine,w,path,err,bad)
+                                  navigation+=1
+                              layouts+=1;c.close()
+                          assert m["base"]["canonical"]==m["candidate"]["canonical"] and m["base"]["hreflang"]==m["candidate"]["hreflang"]
+                          assert all(x in m["candidate"]["links"] for x in m["base"]["links"])
+                          assert m["candidate"]["scroll"]<=max(w+1,m["base"]["scroll"]),(engine,w,path,m["base"]["scroll"],m["candidate"]["scroll"])
+                      print("QA_LAYOUT",engine,w,flush=True)
+                  for path in paths:
+                      for choice in ("denied","granted"):
+                          c=context(b,390);p,err,bad=openpage(c,"candidate",path);consent(p,choice)
+                          p.evaluate("""()=>{document.addEventListener('click',e=>{if(e.target.closest('a'))e.preventDefault()},true);const a=[...document.querySelectorAll('a[href]')].find(a=>a.href.includes('wa.me/'));if(a)a.click()}""")
+                          events=p.evaluate("()=>window.dataLayer.filter(x=>x[0]==='event').map(x=>[x[1],x[2]])")
+                          wa=[e for e in events if e[0]=="whatsapp_click"]
+                          assert len(wa)==int(choice=="granted"),(engine,path,choice,wa)
+                          assert not any(e[0]=="generate_lead" for e in events)
+                          if wa:assert wa[0][1].get("lead_type")=="whatsapp"
+                          assert not err and not bad,(engine,path,err,bad)
+                          contacts+=1;c.close()
+                  b.close()
+          for s in servers.values():s.shutdown();s.server_close()
+          print("QA_COUNTS",layouts,navigation,contacts,flush=True)
+          print("QA_RESULT PASS guide and service-page regression; no external messages or deployment",flush=True)
+          PY
