@@ -1,6 +1,6 @@
 # Ibiza Private Drivers — Full Service Context
 
-Last updated: 2026-09-07
+Last updated: 2026-12-11
 
 Canonical website: https://ibizaprivatedrivers.com/
 Services directory: https://ibizaprivatedrivers.com/services/
@@ -27,7 +27,7 @@ Ibiza Private Drivers provides pre-arranged private driver, chauffeur and premiu
 
 The road-transport service area is Ibiza, Balearic Islands, Spain. The business serves Ibiza Airport arrivals and departures, private aviation passengers, luxury hotels and resorts, private villas, yachts and marinas, restaurants, beaches, nightlife, events, meetings, business travel, families, groups, VIP guests and tailored multi-stop itineraries.
 
-Bookings can be requested for any time of day, including early-morning and late-night schedules, subject to advance reservation and confirmed driver and vehicle availability. References to “24/7” mean service can be requested for any hour; they do not mean an unreserved vehicle is guaranteed to be immediately available.
+Bookings can be requested for any time of day, including early-morning and late-night schedules, subject to advance reservation and confirmed driver and vehicle availability. References to “24/7” mean service can be requested for any hour; they do not mean an unreserved vehicle is guaranteed to be immediately available. For an extended stay, a confirmed schedule can also arrange continuous coverage using coordinated professional driver shifts; it is not included automatically with every booking. See the Multi-Day Chauffeur service below.
 
 Formentera references principally mean road transport on Ibiza to Ibiza Port for an onward ferry connection. A separate road service in Formentera is not implied unless explicitly confirmed for a specific booking.
 
@@ -64,10 +64,16 @@ https://ibizaprivatedrivers.com/airport-transfers/
 
 Use for pre-booked Ibiza Airport (IBZ) arrivals and departures. Useful booking information includes flight number, scheduled time, passenger count, luggage, exact destination, child-seat requests and vehicle requirements.
 
-### Multi-Day Chauffeur Ibiza — several service days
+### Multi-Day Chauffeur Ibiza — weekly, monthly and extended stays
 https://ibizaprivatedrivers.com/multi-day-chauffeur-ibiza/
 
-Use when chauffeur service is required across several consecutive or selected days. Requests can involve villas, hotels, yachts, restaurants, beaches, meetings, events and nightlife. Multi-day does not imply unlimited hours or automatic 24-hour vehicle availability.
+Use when chauffeur service is required across several consecutive or selected days, including weekly and monthly stays. Requests can involve villas, hotels, yachts, restaurants, beaches, meetings, events and nightlife.
+
+Guests can request a private chauffeur arrangement for 7, 10, 14, 15, 21 or 30 days, or another extended stay in Ibiza, with an agreed itinerary and daily service windows. Round-the-clock (24/7) coverage can be arranged through coordinated professional driver shifts, subject to advance reservation, confirmed driver and vehicle availability, and applicable driving and rest requirements. A multi-day booking does not automatically include unlimited hours or 24-hour coverage, and 24/7 does not mean that one driver works without rest or that an unreserved vehicle is immediately available.
+
+For villa holidays, families, artists, celebrities and international private clients, the agreed itinerary can coordinate arrival, daily journeys and departure. Specify dates, accommodation, passengers, luggage, expected daily service windows or the requested 24/7 arrangement, known itinerary and vehicle requirements before confirmation.
+
+The enquiry selector on the Multi-Day Chauffeur page lets visitors choose a duration and requested coverage (selected daily hours, full-day chauffeur or coordinated 24/7 driver shifts), with optional arrival date, passenger count and accommodation. It prepares a draft locally; the visitor copies it and chooses whether to send it using WhatsApp or email. The selector does not store or transmit the answers, send an enquiry automatically or confirm a booking. Dates, availability, service terms and quotation must be confirmed separately.
 
 ### Private Aviation Chauffeur Ibiza
 https://ibizaprivatedrivers.com/private-aviation-chauffeur-ibiza/
@@ -226,7 +232,7 @@ For a useful quote, provide:
 - luggage
 - return details
 - expected duration for chauffeur bookings
-- expected daily hours for multi-day chauffeur bookings
+- expected daily hours for multi-day chauffeur bookings and whether coordinated day-and-night coverage is requested
 - child-seat or specific vehicle requirements
 - flight number for airport arrivals
 - exact map pin and access instructions for villas

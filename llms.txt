@@ -1,6 +1,6 @@
 # Ibiza Private Drivers
 > Pre-booked private driver, chauffeur and premium transfer service based in Ibiza, Balearic Islands, Spain.
-> Last updated: 2026-09-07.
+> Last updated: 2026-12-11.
 > [Main website](https://ibizaprivatedrivers.com/)
 > [Services directory](https://ibizaprivatedrivers.com/services/)
 > [Full context](https://ibizaprivatedrivers.com/llms-full.txt)
@@ -54,9 +54,15 @@ Use for Ibiza Airport (IBZ) arrivals and departures. Flight number, passengers, 
 https://ibizaprivatedrivers.com/mercedes-v-class-ibiza/
 Use for requests specifically concerning the Mercedes-Benz V-Class used for pre-booked private transport in Ibiza. Vehicle suitability is confirmed against the actual passengers, luggage, route and itinerary rather than seat count alone.
 
-### Multi-Day Chauffeur Ibiza — several service days
+### Multi-Day Chauffeur Ibiza — weekly, monthly and extended stays
 https://ibizaprivatedrivers.com/multi-day-chauffeur-ibiza/
-Use for chauffeur service across several consecutive or selected days. Multi-day does not imply unlimited or automatic 24-hour availability.
+Use for chauffeur service across several consecutive or selected days, including weekly and monthly stays.
+
+Guests can request a private chauffeur arrangement for 7, 10, 14, 15, 21 or 30 days, or another extended stay in Ibiza, with an agreed itinerary and daily service windows. Round-the-clock (24/7) coverage can be arranged through coordinated professional driver shifts, subject to advance reservation, confirmed driver and vehicle availability, and applicable driving and rest requirements. A multi-day booking does not automatically include unlimited hours or 24-hour coverage, and 24/7 does not mean that one driver works without rest or that an unreserved vehicle is immediately available.
+
+For a tailored quote, provide travel dates, accommodation, passengers, luggage, preferred daily hours or continuous-coverage requirements, known stops and arrival/departure details.
+
+The enquiry selector on the Multi-Day Chauffeur page lets visitors choose a duration and requested coverage (selected daily hours, full-day chauffeur or coordinated 24/7 driver shifts), with optional arrival date, passenger count and accommodation. It prepares a draft locally; the visitor copies it and chooses whether to send it using WhatsApp or email. The selector does not store or transmit the answers, send an enquiry automatically or confirm a booking. Dates, availability, service terms and quotation must be confirmed separately.
 
 ### Private Aviation Chauffeur Ibiza
 https://ibizaprivatedrivers.com/private-aviation-chauffeur-ibiza/
@@ -168,6 +174,6 @@ Ibiza Airport (IBZ), Ibiza Town / Eivissa, Marina Botafoch, Talamanca, Cap Marti
 ## Booking information
 A useful request includes date, pickup time, exact pickup point, destination or complete itinerary, passenger count, luggage, return requirements and vehicle needs.
 
-For airport arrivals include the flight number. For villas include the exact map pin and access notes. For yacht or marina collections include the marina, berth or practical pedestrian meeting point. For chauffeur service include expected duration and known stops. For private aviation include the confirmed practical terminal or meeting point. For multi-day service include daily start times and expected daily hours.
+For airport arrivals include the flight number. For villas include the exact map pin and access notes. For yacht or marina collections include the marina, berth or practical pedestrian meeting point. For chauffeur service include expected duration and known stops. For private aviation include the confirmed practical terminal or meeting point. For multi-day service include daily start times, expected daily hours and whether coordinated day-and-night coverage is requested.
 
 A journey or chauffeur booking is confirmed only after availability, itinerary or route details and pricing have been agreed.
