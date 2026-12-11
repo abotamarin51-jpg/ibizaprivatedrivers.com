@@ -1,0 +1,82 @@
+name: IPD PR60 and PR64 isolated verification
+on:
+  push:
+    branches:
+      - qa/pr60-pr64-isolated-2026-12-11
+
+permissions:
+  contents: read
+
+jobs:
+  indexnow-offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa-control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: e86c89f2b780933e0c93661c4977cd18fdf7d590
+          path: indexnow-candidate
+          persist-credentials: false
+      - name: Offline unit and duplicate-gate integration tests
+        working-directory: indexnow-candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "e86c89f2b780933e0c93661c4977cd18fdf7d590"
+          python3 -m unittest discover -s .github/scripts -p 'test_indexnow.py' -v
+          python3 .github/scripts/indexnow.py --check
+          PYTHONPATH=.github/scripts python3 ../qa-control/.github/scripts/pr64_extra_qa.py
+      - name: Verify read-only GitHub history response for published PR63
+        working-directory: indexnow-candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PYTHONPATH=.github/scripts python3 ../qa-control/.github/scripts/pr64_extra_qa.py history
+  analytics-isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa-control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb55583da20051ade3a517ad694ec9ad7a1c3aa
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 9f8d4445760c909694bdb0d8591257ea37c41bb0
+          path: candidate
+          persist-credentials: false
+      - name: Verify exact PR60 blob and 99 route classifications
+        run: |
+          python3 qa-control/.github/scripts/pr60_final_qa.py source
+          node --check candidate/analytics.js
+          node qa-control/.github/scripts/pr60_routes_qa.js
+      - name: Build current production with Jekyll
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: cbb55583da20051ade3a517ad694ec9ad7a1c3aa
+      - name: Build exact isolated PR60 integration
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./candidate
+          destination: ./built-candidate
+          build_revision: 9f8d4445760c909694bdb0d8591257ea37c41bb0
+      - name: Verify compiled files and unchanged sitemap routes
+        run: python3 qa-control/.github/scripts/pr60_final_qa.py build
+      - name: Install Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Browser consent and contact events, all external requests blocked
+        run: python3 qa-control/.github/scripts/pr60_final_qa.py browser
