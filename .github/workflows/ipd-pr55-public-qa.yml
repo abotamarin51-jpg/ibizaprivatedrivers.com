@@ -1,0 +1,55 @@
+name: IPD PR55 public read-only verification
+on:
+  push:
+    branches:
+      - qa/pr55-public-20261211-350f405
+    paths:
+      - .github/workflows/ipd-pr55-public-qa.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/qa/pr55-public-20261211-350f405'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      REF: '350f40537a71cf78ab08824b516b94cc353b6dfb'
+    steps:
+      - name: Checkout exact published commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '350f40537a71cf78ab08824b516b94cc353b6dfb'
+          persist-credentials: false
+      - name: Verify four public files via read-only HTTPS
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,re,hashlib,urllib.request,xml.etree.ElementTree as ET
+          from urllib.parse import urlparse
+          ref=os.environ["REF"]
+          assert subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()==ref
+          origin="https://ibizaprivatedrivers.com"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          lists={}
+          for p,n in (("llms.txt",71),("llms-full.txt",94),("sitemap.xml",99),("sitemap-priority.xml",33)):
+              expected=subprocess.check_output(["git","show",ref+":"+p])
+              req=urllib.request.Request(origin+"/"+p,headers={"User-Agent":"IPD-Public-Release-QA/1.0","Cache-Control":"no-cache","Accept-Encoding":"identity"})
+              with opener.open(req,timeout=25) as r:
+                  assert r.status==200 and r.geturl()==origin+"/"+p,(p,r.status,r.geturl())
+                  data=r.read(1000001)
+              assert data==expected,(p,"public bytes differ",hashlib.sha256(data).hexdigest(),hashlib.sha256(expected).hexdigest())
+              if p.endswith(".txt"):
+                  assert len(re.findall(rb'https?://[^\s)]+',data))==n
+                  assert data.count(b"Last updated: 2026-12-11")==1
+                  assert b"7, 10, 14, 15, 21 or 30 days" in data
+                  assert b"The selector does not store or transmit the answers, send an enquiry automatically or confirm a booking." in data
+              else:
+                  u=[e.text for e in ET.fromstring(data).findall("{*}url/{*}loc")]
+                  assert len(u)==len(set(u))==n
+                  lists[p]=set(u)
+              print("PUBLIC_PASS",p,"HTTP200",n,"byte-identical",hashlib.sha256(data).hexdigest(),flush=True)
+          assert lists["sitemap-priority.xml"]<=lists["sitemap.xml"]
+          print("PUBLIC_RESULT PASS exact 165 references and 99/33 sitemap entries",flush=True)
+          PY
