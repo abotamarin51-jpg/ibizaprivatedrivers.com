@@ -84,5 +84,68 @@ class IndexNowTests(unittest.TestCase):
                     m.notify()
 
 
+    def test_notification_history(self):
+        repo = "owner/repo"
+        sha = "a" * 40
+        def attempt(i, **kwargs):
+            row = dict(id=i, workflow_id=m.NOTIFY_WORKFLOW, path=m.NOTIFY_PATH,
+                       event="workflow_run", head_branch="main", head_sha=sha,
+                       repository={"full_name":repo}, head_repository={"full_name":repo},
+                       run_attempt=1, status="in_progress", conclusion=None)
+            row.update(kwargs)
+            return row
+        def history(*rows):
+            return {"total_count":len(rows), "workflow_runs":list(rows)}
+        own = attempt(12)
+        self.assertTrue(m.notification_permitted(history(own),12,1,sha,repo))
+        self.assertTrue(m.notification_permitted(history(own,dict(id=20,workflow_id=999)),12,1,sha,repo))
+        for status, conclusion in (("completed","success"),("completed","failure"),
+                                  ("completed","cancelled"),("queued",None),("in_progress",None)):
+            with self.subTest(status=status,conclusion=conclusion):
+                self.assertFalse(m.notification_permitted(history(own,attempt(11,status=status,conclusion=conclusion)),12,1,sha,repo))
+        self.assertFalse(m.notification_permitted(history(own,attempt(13)),12,1,sha,repo))
+        self.assertFalse(m.notification_permitted(history(own),12,2,sha,repo))
+        for bad in (history(), history(attempt(11)), history(attempt(12,head_sha="b"*40)),
+                    history(attempt(12,path="other.yml")), history(attempt(12,head_branch="draft")),
+                    history(attempt(12,head_repository={"full_name":"other/repo"})),
+                    history(attempt(12,run_attempt=2)), history(attempt(12,status="queued")),
+                    {"total_count":101,"workflow_runs":[own]}, history(own,own), {}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(RuntimeError):
+                    m.notification_permitted(bad,12,1,sha,repo)
+
+    def test_dedupe_gate_blocks_before_network_or_payload(self):
+        import tempfile
+        from pathlib import Path
+        repo = "owner/repo"
+        sha = "a" * 40
+        trigger = dict(conclusion="success",head_branch="main",workflow_id=m.PAGES_WORKFLOW,
+                       head_repository={"full_name":repo},head_sha=sha,id=42)
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp)/"event.json"
+            event.write_text(json.dumps({"workflow_run":trigger}))
+            env = dict(GITHUB_EVENT_NAME="workflow_run",GITHUB_EVENT_PATH=str(event),
+                       GITHUB_REPOSITORY=repo,GITHUB_RUN_ID="12",GITHUB_RUN_ATTEMPT="2")
+            with patch.dict(m.os.environ,env), patch.object(m,"git",return_value=sha.encode()), \
+                    patch.object(m,"api",side_effect=AssertionError("API forbidden on rerun")), \
+                    patch.object(m,"check_local",side_effect=AssertionError("must stop before checks")), \
+                    patch.object(m,"submit",side_effect=AssertionError("submission forbidden")):
+                m.notify()
+            own = dict(id=12,workflow_id=m.NOTIFY_WORKFLOW,path=m.NOTIFY_PATH,event="workflow_run",
+                       head_branch="main",head_sha=sha,repository={"full_name":repo},
+                       head_repository={"full_name":repo},run_attempt=1,status="in_progress")
+            with patch.dict(m.os.environ,{**env,"GITHUB_RUN_ATTEMPT":"1"}), \
+                    patch.object(m,"git",return_value=sha.encode()), \
+                    patch.object(m,"api",return_value={"total_count":2,"workflow_runs":[own,dict(own,id=11,status="completed")]}), \
+                    patch.object(m,"check_local",side_effect=AssertionError("must stop before checks")), \
+                    patch.object(m,"submit",side_effect=AssertionError("submission forbidden")):
+                m.notify()
+            with patch.dict(m.os.environ,{**env,"GITHUB_RUN_ATTEMPT":"1"}), \
+                    patch.object(m,"git",return_value=sha.encode()), \
+                    patch.object(m,"api",side_effect=RuntimeError("history unavailable")), \
+                    patch.object(m,"submit",side_effect=AssertionError("submission forbidden")):
+                with self.assertRaises(RuntimeError):
+                    m.notify()
+
 if __name__ == "__main__":
     unittest.main()
