@@ -170,6 +170,22 @@ def validate(mode):
         require(len(x)==len(y)==140, "Wrong source file count")
     else:
         x,y = output_tree(a),output_tree(b)
+        # Jekyll's unchanged Spanish layout appends site.github.build_revision to its stylesheet URL.
+        # Verify the exact generated revision substitution, never mask arbitrary HTML differences.
+        spanish = "conductor-privado-ibiza/index.html"
+        old_html, new_html = read_text(a,spanish), read_text(b,spanish)
+        old_revision = "/assets/css/style.css?v=" + BASE
+        new_revision = "/assets/css/style.css?v=" + HEAD
+        if not (old_html.count(old_revision)==1 and new_html.count(new_revision)==1
+                and old_html.replace(old_revision,new_revision)==new_html):
+            import difflib
+            print("Unexpected compiled Spanish delta (first 40 diff lines):")
+            print("\n".join(list(difflib.unified_diff(old_html.splitlines(),new_html.splitlines(),lineterm=""))[:40]))
+            raise AssertionError("Spanish output differs beyond the exact expected stylesheet revision")
+        require(x.get("assets/css/style.css")==y.get("assets/css/style.css") and x.get("assets/css/style.css") is not None, "Spanish stylesheet bytes changed or missing")
+        # Raw Spanish hashes differ only by a proven generated cache-busting value.
+        y[spanish]=x[spanish]
+        print("PASS Spanish generated HTML: only exact stylesheet build_revision changed; CSS bytes identical")
     compare_trees(x,y,mode)
     for path,(route,old,new) in PAGES.items():
         check_page(a,b,path,route,old,new)
