@@ -2,7 +2,9 @@
 import os, json, tempfile, sys
 from pathlib import Path
 from unittest.mock import patch
+sys.path.insert(0, str(Path.cwd()/".github/scripts"))
 import indexnow as m
+assert Path(m.__file__).resolve() == (Path.cwd()/".github/scripts/indexnow.py").resolve(), "Wrong IndexNow candidate module"
 
 def main():
     repo = "owner/repo"
