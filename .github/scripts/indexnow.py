@@ -19,6 +19,8 @@ KEY = "186fb17216944c8aab8c89be4e539da4"
 KEY_FILE = KEY + ".txt"
 ENDPOINT = "https://api.indexnow.org/indexnow"
 PAGES_WORKFLOW = 294007349
+NOTIFY_WORKFLOW = 437740443
+NOTIFY_PATH = ".github/workflows/indexnow.yml"
 MAX_URLS = 1000
 
 
@@ -183,6 +185,57 @@ def check_local():
     return current
 
 
+def notification_permitted(history, run_id, attempt, sha, repo):
+    """Fail closed: only a first, unique attempt for this revision may notify.
+
+    Deliberately do not retry an ambiguous or failed submission. GitHub run
+    history is not a permanent transaction ledger; deleted history or a
+    service consistency failure cannot provide an exactly-once guarantee.
+    """
+    if attempt != 1:
+        return False
+    rows = history.get("workflow_runs")
+    total = history.get("total_count")
+    require(isinstance(rows, list) and type(total) is int and
+            0 < total == len(rows) <= 100, "Incomplete notification history")
+    matches = []
+    for r in rows:
+        require(isinstance(r, dict), "Malformed notification history")
+        if r.get("workflow_id") != NOTIFY_WORKFLOW:
+            continue
+        require(r.get("path") == NOTIFY_PATH and r.get("event") == "workflow_run"
+                and r.get("head_branch") == "main" and r.get("head_sha") == sha
+                and (r.get("repository") or {}).get("full_name") == repo
+                and (r.get("head_repository") or {}).get("full_name") == repo
+                and type(r.get("id")) is int
+                and type(r.get("run_attempt")) is int,
+                "Unexpected notification run identity")
+        matches.append(r)
+    own = [r for r in matches if r["id"] == run_id]
+    require(len(own) == 1 and own[0]["run_attempt"] == attempt
+            and own[0].get("status") == "in_progress",
+            "Current notification run not verified")
+    # Any other attempt (including queued, failed, cancelled or successful)
+    # is ambiguous. Do not send twice, even if the earlier run failed.
+    return len(matches) == 1
+
+
+def check_notification_history(repo, sha):
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    require(run_id > 0 and attempt > 0 and
+            re.fullmatch(r"[0-9a-f]{40}", sha), "Invalid notification identity")
+    if attempt != 1:
+        print("IndexNow dedupe: rerun blocked; review previous attempt manually")
+        return False
+    history = api("repos/" + repo + "/actions/runs?head_sha=" + sha
+                  + "&event=workflow_run&branch=main&per_page=100")
+    permitted = notification_permitted(history, run_id, attempt, sha, repo)
+    if not permitted:
+        print("IndexNow dedupe: another run exists for this commit; no submission")
+    return permitted
+
+
 def notify():
     require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_run", "Not a Pages completion event")
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
@@ -193,6 +246,8 @@ def notify():
             and run["head_repository"]["full_name"] == repo, "Untrusted event")
     sha = run["head_sha"]
     require(git("rev-parse", "HEAD").decode().strip() == sha, "Wrong checked-out commit")
+    if not check_notification_history(repo, sha):
+        return
     current = check_local()
     runs = api("repos/" + repo + "/actions/workflows/" + str(PAGES_WORKFLOW)
                + "/runs?branch=main&status=success&per_page=100")["workflow_runs"]
@@ -206,7 +261,6 @@ def notify():
     candidates = select_urls(old, current, changed, templated)
     if not candidates:
         print("No content changes: no submission")
-        Path(".indexnow-notified").write_text(sha)
         return
     # Require the key and exact deployed sitemap to be available on the public host.
     status, body, _ = get(ORIGIN + "/" + KEY_FILE)
@@ -227,10 +281,12 @@ def notify():
                      + "/runs?branch=main&status=success&per_page=100")["workflow_runs"]
         require(previous_deployment(latest, run["id"], sha) == previous,
                 "Deployment changed during checks")
+        # Recheck the read-only run history immediately before the only POST.
+        if not check_notification_history(repo, sha):
+            return
         submit(valid)
     else:
         print("No eligible URLs: no submission")
-    Path(".indexnow-notified").write_text(sha)
 
 
 if __name__ == "__main__":
