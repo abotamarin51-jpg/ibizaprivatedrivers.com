@@ -121,7 +121,7 @@ def browser(mode,a,b):
                                 assert len(pv())==1 and len(g)==1
                                 assert pv()[0][2]['page_location']==ORIGIN+path
                                 assert pv()[0][2]['page_referrer']=='https://ref.example/'
-                                assert 'SYNTHETIC' not in json.dumps(events())
+                                assert 'SYNTHETIC' not in json.dumps(events(), default=str)
                             assert not e,(path,e);count+=1
                         finally:ctx.close()
                 print('PASS privacy browser:',count,'consent cases; no Google script before consent; one manual pageview; URL/referrer cleaned in locally queued events')
