@@ -1,0 +1,113 @@
+name: IPD PR66 authorized final preparation and exact-commit QA
+on:
+  push:
+    branches:
+      - qa/2026-12-12-ipd-pr66-authorized-release
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: ipd-pr66-authorized-final-preparation
+  cancel-in-progress: false
+jobs:
+  prepare-final-object:
+    if: github.ref == 'refs/heads/qa/2026-12-12-ipd-pr66-authorized-release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.final.outputs.sha }}
+      tree: ${{ steps.final.outputs.tree }}
+    steps:
+      - name: Checkout release instructions only
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: release-control
+          persist-credentials: false
+      - name: Checkout previously tested date tooling
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: a2debd7c070838c4fca5cc144c0b97b1729e63cc
+          path: qa-control
+          persist-credentials: false
+      - name: Checkout approved commercial candidate
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ca6b34c49c7ac20027b3bff54942036a95f89488
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reproduce exact verified date-only patch
+        run: |
+          python3 qa-control/.github/scripts/pr66-dates/repair_tool_format.py
+          python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py source
+      - name: Create only dangling tree and commit - no ref update or deployment
+        id: final
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release-control/.github/scripts/pr66_authorized_release.py materialize
+  validate-exact-final:
+    needs: prepare-final-object
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: release-control
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: a2debd7c070838c4fca5cc144c0b97b1729e63cc
+          path: qa-control
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ca6b34c49c7ac20027b3bff54942036a95f89488
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact newly materialized final commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.prepare-final-object.outputs.sha }}
+          path: final-candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reconstruct and verify all 140 final source files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINAL_SHA: ${{ needs.prepare-final-object.outputs.sha }}
+          FINAL_TREE: ${{ needs.prepare-final-object.outputs.tree }}
+        run: |
+          python3 qa-control/.github/scripts/pr66-dates/repair_tool_format.py
+          python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py source
+          python3 release-control/.github/scripts/pr66_authorized_release.py verify
+      - name: Build original reviewed PR66
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./candidate
+          destination: ./built-original
+          build_revision: ca6b34c49c7ac20027b3bff54942036a95f89488
+      - name: Build exact final candidate without deployment
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./final-candidate
+          destination: ./built-dated
+          build_revision: ca6b34c49c7ac20027b3bff54942036a95f89488
+      - name: Verify compiled dates and exact 99 and 33 URL sets
+        run: python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py build
+      - name: Install isolated Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Compare nine real pages in four widths - browser egress blocked
+        run: python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py browser
+      - name: Recheck protected refs - no automatic merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release-control/.github/scripts/pr66_authorized_release.py guards
