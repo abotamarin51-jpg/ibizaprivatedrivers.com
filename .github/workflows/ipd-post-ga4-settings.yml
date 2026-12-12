@@ -14,6 +14,8 @@ jobs:
     if: github.ref == 'refs/heads/qa/2026-12-12-ipd-post-ga4-settings'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      tree: ${{ steps.seal.outputs.tree }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -35,10 +37,10 @@ jobs:
           path: baseline
           fetch-depth: 0
           persist-credentials: false
-      - name: Materialize temporary privacy-only candidate and verify protected refs
+      - name: Materialize temporary privacy candidate with filtered campaign context
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py prepare
+        run: python3 qa-control/.github/scripts/ipd-campaign-followup.py prepare
       - name: Compile published baseline without deploying
         uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
         with:
@@ -59,10 +61,48 @@ jobs:
         run: |
           python3 -m pip install --disable-pip-version-check playwright==1.57.0
           python3 -m playwright install --with-deps chromium
-      - name: Test post-settings contacts withdrawal and attribution with all browser egress blocked
-        run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py browser
+      - name: Test post-settings contacts withdrawal and explicit campaign preservation
+        run: python3 qa-control/.github/scripts/ipd-campaign-followup.py browser
+      - name: Seal exact validated source tree without publication
+        id: seal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 qa-control/.github/scripts/ipd-campaign-followup.py seal
       - name: Recheck protected refs - no automatic merge
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py refs
+  materialize-draft-object:
+    needs: privacy-on-published-pr66
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: qa-control
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 46b2623b3683412bf7d25ae742d81d338b82bc11
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 48ed7c10ffb54d8a4844ff2895689ab88b41615c
+          path: previous-qa
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 260f5e71f508224488194e335a78e01a17fcc831
+          path: baseline
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Store only exact tested Git tree and dangling commit - no ref changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATED_TREE: ${{ needs.privacy-on-published-pr66.outputs.tree }}
+        run: python3 qa-control/.github/scripts/ipd-campaign-followup.py objects
