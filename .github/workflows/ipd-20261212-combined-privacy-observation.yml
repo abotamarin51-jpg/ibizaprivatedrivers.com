@@ -14,25 +14,27 @@ jobs:
     timeout-minutes: 18
     steps:
       - name: Checkout QA instructions only
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           path: qa-control
           persist-credentials: false
       - name: Checkout published baseline and immutable source revisions
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: accb7ce9415d4a1c85b2f62892262bf302689cc5
           path: baseline
           fetch-depth: 0
           persist-credentials: false
       - name: Checkout previously validated preparation
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: 46b2623b3683412bf7d25ae742d81d338b82bc11
           path: control
           persist-credentials: false
-      - name: Combine protected drafts in temporary directories only
-        run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py prepare
+      - name: Combine protected drafts and patch withdrawal in temporary directories only
+        run: |
+          python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py prepare
+          python3 qa-control/.github/scripts/ipd_withdrawal_followup_20261212.py patch
       - name: Compile published baseline without deploying
         uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
         with:
@@ -61,3 +63,5 @@ jobs:
           python3 -m playwright install --with-deps chromium firefox webkit
       - name: Functional matrix and intercepted real-tag diagnostic, no browser egress
         run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py browser
+      - name: Verify real-library withdrawal and trusted contact click interception
+        run: python3 qa-control/.github/scripts/ipd_withdrawal_followup_20261212.py verify
