@@ -1,0 +1,90 @@
+name: IPD 12 December isolated preparation QA
+on:
+  push:
+    branches:
+      - qa/2026-12-12-ipd-next-stage
+permissions:
+  contents: read
+jobs:
+  commercial:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout isolated preparation
+        uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Checkout exact published baseline
+        uses: actions/checkout@v4
+        with:
+          ref: accb7ce9415d4a1c85b2f62892262bf302689cc5
+          path: baseline
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Materialize PR57 in temporary directory only
+        run: python3 control/.github/preparation/ipd-20261212/prepare.py commercial baseline commercial
+      - name: Build baseline without deployment
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Build isolated commercial candidate
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./commercial
+          destination: ./built-commercial
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Validate 99 routes and preserved published metadata
+        run: python3 control/.github/preparation/ipd-20261212/verify.py commercial build built-baseline built-commercial
+      - name: Install local Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Compare mobile and desktop without external connections
+        run: python3 control/.github/preparation/ipd-20261212/verify.py commercial browser built-baseline built-commercial
+  privacy:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout isolated preparation
+        uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Checkout exact published baseline
+        uses: actions/checkout@v4
+        with:
+          ref: accb7ce9415d4a1c85b2f62892262bf302689cc5
+          path: baseline
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Unit tests and temporary privacy candidate
+        run: |
+          node --check control/.github/preparation/ipd-20261212/bootstrap.js
+          node control/.github/preparation/ipd-20261212/bootstrap_test.js
+          python3 control/.github/preparation/ipd-20261212/prepare.py privacy baseline privacy
+          node --check privacy/analytics.js
+      - name: Build baseline without deployment
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Build isolated privacy prototype
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./privacy
+          destination: ./built-privacy
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Validate 99 routes and unchanged SEO
+        run: python3 control/.github/preparation/ipd-20261212/verify.py privacy build built-baseline built-privacy
+      - name: Install local Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Test consent with inert Google stub, no Analytics events sent
+        run: python3 control/.github/preparation/ipd-20261212/verify.py privacy browser built-baseline built-privacy
