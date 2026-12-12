@@ -1,0 +1,63 @@
+name: IPD combined conversion and real-tag isolated observation
+on:
+  push:
+    branches:
+      - qa/2026-12-12-ipd-combined-privacy-observation
+permissions:
+  contents: read
+concurrency:
+  group: ipd-combined-privacy-observation
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Checkout QA instructions only
+        uses: actions/checkout@v5
+        with:
+          path: qa-control
+          persist-credentials: false
+      - name: Checkout published baseline and immutable source revisions
+        uses: actions/checkout@v5
+        with:
+          ref: accb7ce9415d4a1c85b2f62892262bf302689cc5
+          path: baseline
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout previously validated preparation
+        uses: actions/checkout@v5
+        with:
+          ref: 46b2623b3683412bf7d25ae742d81d338b82bc11
+          path: control
+          persist-credentials: false
+      - name: Combine protected drafts in temporary directories only
+        run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py prepare
+      - name: Compile published baseline without deploying
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Compile isolated privacy prototype
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./privacy
+          destination: ./built-privacy
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Compile combined commercial and conversion prototype
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./combined
+          destination: ./built-combined
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Verify unchanged 99 and 33 URL sets and SEO
+        run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py static
+      - name: Fetch public Google JavaScript only, never a measurement endpoint
+        run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py download-tag
+      - name: Install three isolated browser engines
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium firefox webkit
+      - name: Functional matrix and intercepted real-tag diagnostic, no browser egress
+        run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py browser
