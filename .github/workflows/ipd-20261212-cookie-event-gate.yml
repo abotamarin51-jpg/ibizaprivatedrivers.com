@@ -1,0 +1,69 @@
+name: IPD cookie cleanup and per-event privacy gate - QA only
+on:
+  push:
+    branches:
+      - qa/2026-12-12-ipd-cookie-event-gate
+    paths:
+      - '.github/scripts/ipd_cookie*'
+      - '.github/workflows/ipd-20261212-cookie-event-gate.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ipd-cookie-event-gate
+  cancel-in-progress: false
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout QA instructions only
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: qa-control
+          persist-credentials: false
+      - name: Checkout immutable production source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: accb7ce9415d4a1c85b2f62892262bf302689cc5
+          path: baseline
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout immutable preparation source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 46b2623b3683412bf7d25ae742d81d338b82bc11
+          path: control
+          persist-credentials: false
+      - name: Create temporary candidates and add exact cookie cleanup
+        run: |
+          python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py prepare
+          python3 qa-control/.github/scripts/ipd_withdrawal_followup_20261212.py patch
+          python3 qa-control/.github/scripts/ipd_cookie_event_gate_20261212.py patch
+      - name: Build baseline without deployment
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Build isolated privacy prototype
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./privacy
+          destination: ./built-privacy
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Build isolated combined prototype
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./combined
+          destination: ./built-combined
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Verify preserved URL sets and SEO
+        run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py static
+      - name: Retrieve public library only - no collection requests
+        run: python3 qa-control/.github/scripts/ipd_deep_qa_20261212.py download-tag
+      - name: Install isolated Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Verify cookie deletion and isolate event parameters - all egress intercepted
+        run: python3 qa-control/.github/scripts/ipd_cookie_event_gate_20261212.py verify
