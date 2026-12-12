@@ -1,0 +1,107 @@
+name: IPD PR66 exact commercial candidate QA
+on:
+  push:
+    branches:
+      - qa/2026-12-12-ipd-pr66-exact
+permissions:
+  contents: read
+concurrency:
+  group: ipd-pr66-exact-qa
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/qa/2026-12-12-ipd-pr66-exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout validated preparation only
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 46b2623b3683412bf7d25ae742d81d338b82bc11
+          path: control
+          persist-credentials: false
+      - name: Checkout published baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: accb7ce9415d4a1c85b2f62892262bf302689cc5
+          path: baseline
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact PR66 candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ca6b34c49c7ac20027b3bff54942036a95f89488
+          path: candidate
+          persist-credentials: false
+      - name: Bind complete candidate tree to previously validated preparation
+        run: |
+          python3 - <<'PY'
+          import sys, subprocess
+          from pathlib import Path
+          sys.path.insert(0,'control/.github/preparation/ipd-20261212')
+          from prepare import prepare, hashes, PATHS
+          assert subprocess.check_output(['git','-C','candidate','rev-parse','HEAD'],text=True).strip()=='ca6b34c49c7ac20027b3bff54942036a95f89488'
+          assert subprocess.check_output(['git','-C','control','rev-parse','HEAD'],text=True).strip()=='46b2623b3683412bf7d25ae742d81d338b82bc11'
+          prepare(Path('baseline'),Path('expected'),'commercial')
+          actual,expected=hashes(Path('candidate')),hashes(Path('expected'))
+          assert actual==expected, 'Candidate is not byte-identical to validated generator output'
+          before=hashes(Path('baseline'))
+          assert len(actual)==len(before)==140
+          changed={p for p in before if actual[p]!=before[p]}
+          assert changed==set(PATHS)
+          print('PASS EXACT COMMIT: 140/140 source files match generated candidate; exactly nine commercial changes; 131 unchanged files')
+          PY
+      - name: Compile published baseline without deployment
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Compile exact commercial candidate without deployment
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./candidate
+          destination: ./built-candidate
+          build_revision: accb7ce9415d4a1c85b2f62892262bf302689cc5
+      - name: Check all 99 routes, 33 priority URLs and existing selector
+        run: python3 control/.github/preparation/ipd-20261212/verify.py commercial build built-baseline built-candidate
+      - name: Audit FAQ visibility without claiming full semantic equivalence
+        run: |
+          python3 - <<'PY'
+          import sys,re,html,json
+          from pathlib import Path
+          sys.path.insert(0,'control/.github/preparation/ipd-20261212')
+          from prepare import PATHS
+          from verify import Meta
+          def questions(v):
+              if isinstance(v,dict):
+                  if v.get('@type')=='Question': yield v
+                  for x in v.values(): yield from questions(x)
+              elif isinstance(v,list):
+                  for x in v: yield from questions(x)
+          def norm(s): return re.sub(r'\s+',' ',html.unescape(re.sub(r'<[^>]+>',' ',s))).strip()
+          count=0
+          for f in PATHS:
+              path='conductor-privado-ibiza/index.html' if f.endswith('.md') else f
+              before=Path('built-baseline',path).read_text()
+              after=Path('built-candidate',path).read_text()
+              old={q.get('name') for q in questions(Meta(before).blocks)}
+              text=norm(re.sub(r'<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>','',after,flags=re.I))
+              new=list(questions(Meta(after).blocks))
+              review=[]
+              for q in new:
+                  answer=q.get('acceptedAnswer',{}).get('text','')
+                  visible=norm(q.get('name','')) in text and norm(answer) in text
+                  if q.get('name') not in old:
+                      assert visible, ('New FAQ lacks exact visible text',path,q.get('name'))
+                      count+=1
+                  if not visible: review.append(q.get('name'))
+              print('FAQ_REVIEW',json.dumps({'path':path,'schema_questions':len(new),'existing_nonidentical_wording':review},ensure_ascii=False))
+          print('PASS new FAQ visibility:',count,'new questions; existing wording differences still require editorial assessment')
+          PY
+      - name: Install isolated Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Test mobile and desktop with external traffic blocked
+        run: python3 control/.github/preparation/ipd-20261212/verify.py commercial browser built-baseline built-candidate
