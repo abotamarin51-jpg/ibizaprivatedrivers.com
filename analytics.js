@@ -261,13 +261,28 @@
     document.body.appendChild(link);
   }
 
+  // Keep the WhatsApp template routing independent of analytics reporting.
+  function analyticsServiceIntentForPath() {
+    var path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+    if (/^\/(?:fr\/transfert-jet-prive-ibiza|de\/privatjet-transfer-ibiza|ar\/private-jet-transfer-ibiza)$/.test(path)) return 'private_aviation';
+    if (path === '/travel-advisors-concierge-ibiza') return 'b2b_partner';
+    if (path === '/international-private-clients-ibiza') return 'international_client';
+    if (/^\/(?:blog\/private-driver-ibiza-usa-uk-travel-guide-2026|fr\/guides\/chauffeur-prive-ibiza-france-suisse-monaco-2026|de\/guides\/privatchauffeur-ibiza-deutschland-schweiz-2026|ar\/guides\/chauffeur-ibiza-uae-saudi-qatar-kuwait-2026)$/.test(path)) return 'international_guide';
+    return serviceIntentForPath();
+  }
+
+  function analyticsPageLanguage() {
+    var language = (document.documentElement.lang || 'en').toLowerCase().split('-')[0];
+    return ['en', 'es', 'fr', 'de', 'ar'].indexOf(language) !== -1 ? language : 'other';
+  }
+
   function trackLeadClick(link) {
     if (getConsentChoice() !== 'granted' || typeof window.gtag !== 'function') return;
 
     var href = (link.getAttribute('href') || '').toLowerCase();
     var eventName = '';
     var leadType = '';
-    var serviceIntent = serviceIntentForPath();
+    var serviceIntent = analyticsServiceIntentForPath();
 
     if (href.indexOf('wa.me/') !== -1 || href.indexOf('api.whatsapp.com/') !== -1 || href.indexOf('whatsapp://') === 0) {
       eventName = 'whatsapp_click';
@@ -286,7 +301,9 @@
       event_category: 'lead',
       lead_type: leadType,
       service_intent: serviceIntent,
-      link_url: link.href,
+      page_language: analyticsPageLanguage(),
+      // Do not include contact destinations, pre-filled message text, query strings or fragments.
+      page_location: window.location.origin + window.location.pathname,
       page_path: window.location.pathname,
       page_title: document.title,
       transport_type: 'beacon'
