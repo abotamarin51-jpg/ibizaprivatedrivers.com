@@ -1,0 +1,50 @@
+name: IPD PR66 exact date-tool rehearsal - no publication
+on:
+  push:
+    branches:
+      - qa/2026-12-12-ipd-pr66-date-rehearsal
+permissions:
+  contents: read
+concurrency:
+  group: ipd-pr66-date-rehearsal
+  cancel-in-progress: false
+jobs:
+  dates-only:
+    if: github.ref == 'refs/heads/qa/2026-12-12-ipd-pr66-date-rehearsal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout isolated QA instructions
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: qa-control
+          persist-credentials: false
+      - name: Checkout exact protected PR66 without changing it
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ca6b34c49c7ac20027b3bff54942036a95f89488
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run exact delivered date tool against real source - rehearsal only
+        run: python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py source
+      - name: Compile original PR66 without deploying
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./candidate
+          destination: ./built-original
+          build_revision: ca6b34c49c7ac20027b3bff54942036a95f89488
+      - name: Compile temporary date-only rehearsal without deploying
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./dated-rehearsal
+          destination: ./built-dated
+          build_revision: ca6b34c49c7ac20027b3bff54942036a95f89488
+      - name: Check compiled date-only differences and exact 99 and 33 URL sets
+        run: python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py build
+      - name: Install isolated Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Compare nine real pages in four widths - all browser egress blocked
+        run: python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py browser
