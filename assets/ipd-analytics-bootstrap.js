@@ -119,7 +119,9 @@
     });
   }
   function setConsent(choice) {
-    granted = choice === 'granted';
+    // Fail closed when this browser cannot persist/read the visitor's choice.
+    // Keep bootstrap and contact-event gates aligned on the same stored consent.
+    granted = choice === 'granted' && readConsent() === 'granted';
     window['ga-disable-' + id] = !granted;
     if (!granted) eraseAnalyticsCookies();
     window.gtag('consent', 'update', {
