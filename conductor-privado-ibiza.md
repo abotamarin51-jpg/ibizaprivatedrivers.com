@@ -115,7 +115,7 @@ Se pueden solicitar servicios nocturnos y de madrugada con reserva previa, sujet
       "name":"Conductor Privado Ibiza | Chófer y Traslados",
       "description":"Servicio de conductor privado en Ibiza para aeropuerto, hoteles, villas, marinas, restaurantes, eventos e itinerarios personalizados.",
       "inLanguage":"es",
-      "dateModified":"2026-09-17",
+      "dateModified":"2026-12-12",
       "about":{"@id":"https://ibizaprivatedrivers.com/conductor-privado-ibiza/#service"},
       "breadcrumb":{"@id":"https://ibizaprivatedrivers.com/conductor-privado-ibiza/#breadcrumbs"}
     },
