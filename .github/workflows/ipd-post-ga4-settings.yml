@@ -1,0 +1,68 @@
+name: IPD post-GA4 settings isolated privacy verification
+on:
+  push:
+    branches:
+      - qa/2026-12-12-ipd-post-ga4-settings
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: ipd-post-ga4-settings-isolated
+  cancel-in-progress: false
+jobs:
+  privacy-on-published-pr66:
+    if: github.ref == 'refs/heads/qa/2026-12-12-ipd-post-ga4-settings'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: qa-control
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 46b2623b3683412bf7d25ae742d81d338b82bc11
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 48ed7c10ffb54d8a4844ff2895689ab88b41615c
+          path: previous-qa
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 260f5e71f508224488194e335a78e01a17fcc831
+          path: baseline
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Materialize temporary privacy-only candidate and verify protected refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py prepare
+      - name: Compile published baseline without deploying
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./baseline
+          destination: ./built-baseline
+          build_revision: 260f5e71f508224488194e335a78e01a17fcc831
+      - name: Compile isolated privacy-only candidate without deploying
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./privacy
+          destination: ./built-privacy
+          build_revision: 260f5e71f508224488194e335a78e01a17fcc831
+      - name: Verify 99 and 33 URLs and preserved commercial SEO
+        run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py static
+      - name: Read current public Google library only - no collection
+        run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py download-tag
+      - name: Install isolated Chromium
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+      - name: Test post-settings contacts withdrawal and attribution with all browser egress blocked
+        run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py browser
+      - name: Recheck protected refs - no automatic merge
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 qa-control/.github/scripts/ipd-post-ga4-settings.py refs
