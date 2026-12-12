@@ -26,8 +26,10 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
-      - name: Run exact delivered date tool against real source - rehearsal only
-        run: python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py source
+      - name: Verify EOF-safe date tool and generate real-source rehearsal only
+        run: |
+          python3 qa-control/.github/scripts/pr66-dates/repair_tool_format.py
+          python3 qa-control/.github/scripts/pr66-dates/pr66_dates_e2e.py source
       - name: Compile original PR66 without deploying
         uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
         with:
