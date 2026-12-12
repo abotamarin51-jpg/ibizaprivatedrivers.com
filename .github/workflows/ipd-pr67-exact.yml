@@ -9,10 +9,10 @@ concurrency:
   group: ipd-pr67-exact-5860051
   cancel-in-progress: false
 jobs:
-  exact-head-readonly:
+  form-paths-readonly:
     if: github.ref == 'refs/heads/qa/2026-12-12-ipd-pr67-exact-5860051' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -39,10 +39,10 @@ jobs:
           ref: 5860051ca679d44f6a86d21eef96e12f6c64ff6a
           path: privacy
           persist-credentials: false
-      - name: Verify exact candidate and unchanged protected refs and business content
+      - name: Verify unchanged exact candidate and protected refs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 qa-control/.github/scripts/ipd-pr67-exact.py source
+        run: python3 qa-control/.github/scripts/ipd-pr67-form-paths.py source
       - name: Compile published baseline without deploying
         uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
         with:
@@ -55,20 +55,18 @@ jobs:
           source: ./privacy
           destination: ./built-privacy
           build_revision: 5860051ca679d44f6a86d21eef96e12f6c64ff6a
-      - name: Verify 99 and 33 URLs and preserved SEO
-        run: python3 qa-control/.github/scripts/ipd-pr67-exact.py static
+      - name: Verify unchanged 99 and 33 URLs and SEO
+        run: python3 qa-control/.github/scripts/ipd-pr67-form-paths.py static
       - name: GET public Google library only - no collection
-        run: python3 qa-control/.github/scripts/ipd-pr67-exact.py download-tag
-      - name: Install browser engines without paid runners or artifact uploads
+        run: python3 qa-control/.github/scripts/ipd-pr67-form-paths.py download-tag
+      - name: Install isolated Chromium without artifact uploads
         run: |
           python3 -m pip install --disable-pip-version-check playwright==1.57.0
-          python3 -m playwright install --with-deps chromium firefox webkit
-      - name: Repeat real-library privacy and campaign regression on exact current head
-        run: python3 -u qa-control/.github/scripts/ipd-pr67-exact.py regression
-      - name: Check storage restrictions actual controls and navigation in three engines
-        run: python3 -u qa-control/.github/scripts/ipd-pr67-exact.py extra
+          python3 -m playwright install --with-deps chromium
+      - name: Check real airport form and synthetic query privacy with all browser egress blocked
+        run: python3 -u qa-control/.github/scripts/ipd-pr67-form-paths.py browser
       - name: Final protected-ref check - never merge or notify
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 qa-control/.github/scripts/ipd-pr67-exact.py refs
+        run: python3 qa-control/.github/scripts/ipd-pr67-form-paths.py refs
