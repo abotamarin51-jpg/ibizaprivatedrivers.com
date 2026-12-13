@@ -62,7 +62,7 @@ Guests can request a private chauffeur arrangement for 7, 10, 14, 15, 21 or 30 d
 
 For a tailored quote, provide travel dates, accommodation, passengers, luggage, preferred daily hours or continuous-coverage requirements, known stops and arrival/departure details.
 
-The enquiry selector on the Multi-Day Chauffeur page lets visitors choose a duration and requested coverage (selected daily hours, full-day chauffeur or coordinated 24/7 driver shifts), with optional arrival date, passenger count and accommodation. It prepares a draft locally; the visitor copies it and chooses whether to send it using WhatsApp or email. The selector does not store or transmit the answers, send an enquiry automatically or confirm a booking. Dates, availability, service terms and quotation must be confirmed separately.
+The enquiry selector on the Multi-Day Chauffeur page lets visitors choose a duration and requested coverage (selected daily hours, full-day chauffeur or coordinated 24/7 driver shifts), with optional arrival date, passenger count and accommodation. It prepares a draft in the page without saving it. The visitor can copy it or explicitly continue to WhatsApp or email with the draft, then decide whether to send it. With analytics consent, dedicated selector events measure only duration, coverage category, interaction and page/contact-channel context; they do not include arrival date, passenger count, accommodation or draft text. The selector does not send an enquiry automatically or confirm a booking. Dates, availability, service terms and quotation must be confirmed separately.
 
 ### Private Aviation Chauffeur Ibiza
 https://ibizaprivatedrivers.com/private-aviation-chauffeur-ibiza/
