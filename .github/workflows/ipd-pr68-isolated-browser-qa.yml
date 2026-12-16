@@ -1,0 +1,135 @@
+name: IPD PR68 isolated browser QA
+on:
+  push:
+    branches:
+      - qa/ipd-pr68-browser-isolated-2026-12-16
+permissions:
+  contents: read
+concurrency:
+  group: ipd-pr68-isolated-qa
+  cancel-in-progress: false
+jobs:
+  browser-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install free browser runners
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright==1.56.0
+          python3 -m playwright install --with-deps chromium webkit
+      - name: Isolated browser and baseline checks
+        run: |
+          python3 - <<'PY'
+          import json, re, threading, subprocess
+          from pathlib import Path
+          from collections import Counter
+          from functools import partial
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          from playwright.sync_api import sync_playwright
+          BASE="c5176984238515e520930247ea6e03531cd87173"
+          PR68="2d0c75e4d0666b36b03814797be54b1807e38102"
+          ROOT=Path.cwd(); OUT=Path("/tmp/ipd-pr68-qa"); OUT.mkdir(exist_ok=True,parents=True)
+          ORIGIN="http://127.0.0.1:18768"
+          findings=[]
+          def check(name,good,details=""):
+              findings.append({"check":name,"passed":bool(good),"details":str(details)[:400]})
+              print(("PASS " if good else "FAIL ")+name+" "+str(details),flush=True)
+          def original(ref,path):
+              return subprocess.check_output(["git","show",ref+":"+path],text=True)
+          files={"index.html","mercedes-v-class-ibiza/index.html"}
+          changed=set(subprocess.check_output(["git","diff","--name-only",BASE,PR68],text=True).splitlines())
+          check("PR68 exactly two changed HTML files",changed==files,str(sorted(changed)))
+          for path,n in [("sitemap.xml",99),("sitemap-priority.xml",33),("robots.txt",0)]:
+              a,b=original(BASE,path),original(PR68,path)
+              check("identical "+path,a==b and a.count("<loc>")==n)
+          patterns=[r"<title[^>]*>[\s\S]*?</title>",r"<h1(?:\s[^>]*)?>[\s\S]*?</h1>",r"<link[^>]+(?:canonical|hreflang)[^>]*>",r"<meta\b[^>]*>",r"<script\b[\s\S]*?</script>",r"<style\b[\s\S]*?</style>"]
+          for path in files:
+              a,b=original(BASE,path),original(PR68,path)
+              for pattern in patterns:
+                  check(path+" protected "+pattern[:16],re.findall(pattern,a,re.I)==re.findall(pattern,b,re.I))
+              for block in re.findall(r'<script[^>]+type="application/ld\+json"[^>]*>([\s\S]*?)</script>',b,re.I):
+                  try: json.loads(block); check(path+" JSON-LD parse",True)
+                  except Exception as exc: check(path+" JSON-LD parse",False,str(exc))
+              x=lambda s:Counter(re.findall(r'(?:mailto:|tel:|https://wa\.me/)[^" \s<>]+',s))
+              check(path+" unchanged contact targets",x(a)==x(b))
+          class Quiet(SimpleHTTPRequestHandler):
+              def log_message(self,*args):pass
+          server=ThreadingHTTPServer(("127.0.0.1",18768),partial(Quiet,directory=str(ROOT)))
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          try:
+              with sync_playwright() as p:
+                  for engine,width,height,label in [("chromium",390,844,"android"),("webkit",375,812,"iphone"),("chromium",1440,900,"desktop")]:
+                      browser=None
+                      try:
+                          browser=getattr(p,engine).launch(headless=True)
+                          context=browser.new_context(viewport={"width":width,"height":height},service_workers="block")
+                          blocked=[]
+                          def guard(route):
+                              if route.request.url.startswith(ORIGIN+"/"):route.continue_()
+                              else:
+                                  blocked.append(route.request.url.split("?")[0])
+                                  route.abort()
+                          context.route("**/*",guard)
+                          page=context.new_page()
+                          pageerrors=[]
+                          page.on("pageerror",lambda e:pageerrors.append(str(e)))
+                          for path,marker in [("/","For one confirmed route, consider a"),("/mercedes-v-class-ibiza/","not a self-drive vehicle rental")]:
+                              response=page.goto(ORIGIN+path,wait_until="domcontentloaded",timeout=30000)
+                              page.wait_for_timeout(600)
+                              check(label+" "+path+" response",response.status==200,response.status)
+                              check(label+" "+path+" new copy",page.get_by_text(marker,exact=False).count()>0)
+                              dimensions=page.evaluate("({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth})")
+                              check(label+" "+path+" responsive width",dimensions["scroll"]<=dimensions["client"]+3,dimensions)
+                              check(label+" "+path+" WhatsApp target available",page.locator('a[href^="https://wa.me/34613756211"]').count()>=1)
+                              page.screenshot(path=str(OUT/(label+("-home.png" if path=="/" else "-vclass.png"))),full_page=True,animations="disabled")
+                              if path=="/":
+                                  check(label+" added transfer link",page.locator('p.section-intro a[href="/ibiza-transfers/"]').count()>0)
+                                  check(label+" added chauffeur link",page.locator('p.section-intro a[href="/chauffeur-service/"]').count()>0)
+                                  if width<769:
+                                      btn=page.locator("#navToggle")
+                                      check(label+" hamburger present",btn.count()==1)
+                                      if page.locator('#ipd-consent button[data-consent="denied"]').count():
+                                          page.locator('#ipd-consent button[data-consent="denied"]').click()
+                                      btn.click()
+                                      check(label+" hamburger open",btn.get_attribute("aria-expanded")=="true")
+                                      btn.click()
+                                      check(label+" hamburger close",btn.get_attribute("aria-expanded")=="false")
+                          check(label+" no unhandled JavaScript errors",not pageerrors,str(pageerrors[:3]))
+                          check(label+" external requests always blocked",all(not u.startswith(ORIGIN) for u in blocked),str(sorted(set(blocked))[:4]))
+                          context.close()
+                          if engine=="chromium" and label=="desktop":
+                              for choice in ["granted","denied"]:
+                                  c=browser.new_context(service_workers="block")
+                                  c.route("**/*",lambda route:route.continue_() if route.request.url.startswith(ORIGIN+"/") else route.abort())
+                                  pg=c.new_page();pg.goto(ORIGIN+"/",wait_until="domcontentloaded")
+                                  check(choice+" consent banner",pg.locator("#ipd-consent").count()==1)
+                                  pg.locator('#ipd-consent button[data-consent="'+choice+'"]').click()
+                                  check(choice+" choice recorded locally",pg.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice)
+                                  if choice=="granted":
+                                      pg.evaluate("""() => {let a=document.createElement('a');a.textContent='Reset test';a.href='#reset';a.dataset.resetConsent='';a.id='ipd-qa-reset';document.body.appendChild(a)}""")
+                                      pg.locator("#ipd-qa-reset").click()
+                                      check("withdraw consent clears choice",pg.evaluate("localStorage.getItem('ipd_google_consent_v1')") is None)
+                                      check("withdraw consent reopens banner",pg.locator("#ipd-consent").count()==1)
+                                  c.close()
+                      except Exception as exc:
+                          check(label+" execution",False,repr(exc))
+                      finally:
+                          if browser:browser.close()
+          finally:server.shutdown()
+          report={"status":"PASS" if all(x["passed"] for x in findings) else "FAIL","source":PR68,"production_base":BASE,"network":"only loopback requests permitted; contact links never clicked","checks":len(findings),"failures":[x for x in findings if not x["passed"]],"results":findings}
+          (OUT/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")
+          print("IPD_PR68_FINAL_REPORT",json.dumps({k:v for k,v in report.items() if k!="results"},ensure_ascii=False),flush=True)
+          if report["status"]!="PASS":raise SystemExit(1)
+          PY
+      - name: Preserve local QA report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipd-pr68-isolated-browser-evidence
+          path: /tmp/ipd-pr68-qa
+          if-no-files-found: warn
+          retention-days: 7
