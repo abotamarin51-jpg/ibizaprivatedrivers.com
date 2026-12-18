@@ -202,8 +202,18 @@ def main():
                     if label == 'candidate':
                         check('Eight template lines ' + engine + str(width),
                               len(page.locator('main > section').nth(1).locator('.prose > p').nth(1).inner_text().splitlines()) == 8)
+                        # innerText applies the existing CSS text-transform: uppercase.
+                        # Assert the exact DOM copy AND its intended rendered transform.
+                        cta = page.locator('header.hero .actions a').first
+                        cta_dom = (cta.text_content() or '').strip()
+                        cta_rendered = cta.inner_text().strip()
+                        cta_transform = cta.evaluate('(el) => getComputedStyle(el).textTransform')
                         check('Itinerary CTA ' + engine + str(width),
-                              page.locator('header.hero .actions a').first.inner_text() == 'Discuss my Ibiza itinerary')
+                              cta_dom == 'Discuss my Ibiza itinerary',
+                              {'dom': cta_dom, 'rendered': cta_rendered, 'textTransform': cta_transform})
+                        check('Itinerary CTA uppercase rendering ' + engine + str(width),
+                              cta_transform == 'uppercase' and cta_rendered == 'DISCUSS MY IBIZA ITINERARY',
+                              {'rendered': cta_rendered, 'textTransform': cta_transform})
                     for idx in range(5):
                         item = page.locator('.faq details').nth(idx)
                         item.locator('summary').focus()
