@@ -37,4 +37,8 @@ jobs:
           python -m pip install --disable-pip-version-check --no-cache-dir 'playwright==1.56.0' 'beautifulsoup4==4.14.2'
           python -m playwright install --with-deps chromium firefox webkit
       - name: Compile exact base and candidate and exercise local browser fixtures
+        env:
+          # Pages provides this plugin for the existing {% seo %} tag. Load it
+          # for BOTH isolated builds without modifying either source tree.
+          RUBYOPT: '-rjekyll -rjekyll-seo-tag'
         run: python .github/qa/pr69_isolated.py
