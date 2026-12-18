@@ -38,7 +38,12 @@ jobs:
           python -m playwright install --with-deps chromium firefox webkit
       - name: Compile exact base and candidate and exercise local browser fixtures
         env:
-          # Pages provides this plugin for the existing {% seo %} tag. Load it
-          # for BOTH isolated builds without modifying either source tree.
-          RUBYOPT: '-rjekyll -rjekyll-seo-tag'
+          # Load Pages' default configuration (plugins AND Primer theme) for
+          # both isolated builds, not a partial hand-picked plugin list.
+          RUBYOPT: '-rgithub-pages'
+          JEKYLL_ENV: production
+          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+          # Equal fixed build metadata isolates the intended source change.
+          JEKYLL_BUILD_REVISION: c5176984238515e520930247ea6e03531cd87173
+          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
         run: python .github/qa/pr69_isolated.py
