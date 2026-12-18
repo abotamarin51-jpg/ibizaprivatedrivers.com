@@ -1,0 +1,40 @@
+name: IPD PR69 isolated build and browser QA
+on:
+  push:
+    branches:
+      - qa/2026-12-18-ipd-pr69-build-browser
+permissions:
+  contents: read
+concurrency:
+  group: ipd-pr69-isolated-qa
+  cancel-in-progress: false
+jobs:
+  exact-head-readonly:
+    if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout QA instructions only
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retrieve exact candidate read-only
+        run: git fetch --no-tags origin 310cfce92e9f03a4a536a6a181a0608e8461582d
+      - name: Set up Ruby without cache
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: false
+      - name: Install published GitHub Pages dependencies
+        run: gem install github-pages --version 232 --no-document --quiet
+      - name: Set up Python without cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated browser tools
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir 'playwright==1.56.0' 'beautifulsoup4==4.14.2'
+          python -m playwright install --with-deps chromium firefox webkit
+      - name: Compile exact base and candidate and exercise local browser fixtures
+        run: python .github/qa/pr69_isolated.py
