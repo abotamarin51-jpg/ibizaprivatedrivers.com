@@ -1,8 +1,8 @@
 name: IPD PR69 isolated build and browser QA
-on:
+'on':
   push:
     branches:
-      - qa/2026-12-18-ipd-pr69-build-browser
+    - qa/2026-12-18-ipd-pr69-build-browser
 permissions:
   contents: read
 concurrency:
@@ -14,143 +14,137 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Checkout QA instructions only
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Retrieve exact candidate read-only
-        run: git fetch --no-tags origin 38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1
-      - name: Set up Ruby without cache
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-          bundler-cache: false
-      - name: Install published GitHub Pages dependencies
-        run: gem install github-pages --version 232 --no-document --quiet
-      - name: Set up Python without cache
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install isolated browser tools
-        run: |
-          python -m pip install --disable-pip-version-check --no-cache-dir 'playwright==1.56.0' 'beautifulsoup4==4.14.2'
-          python -m playwright install --with-deps chromium firefox webkit
-      - name: Validate exact committed V1 candidate without publishing
-        env:
-          RUBYOPT: '-rgithub-pages'
-          JEKYLL_ENV: production
-          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
-          JEKYLL_BUILD_REVISION: c5176984238515e520930247ea6e03531cd87173
-          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib, json, os, re, subprocess, textwrap
+    - name: Checkout QA instructions only
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+        persist-credentials: false
+        show-progress: false
+    - name: Fetch exact release and baseline commits
+      run: git fetch --no-tags origin c5176984238515e520930247ea6e03531cd87173 38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1 48740f3fe1a0d2eab456feecb37fcb853f2c3752
+    - name: Set up Ruby without cache
+      uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: '3.3'
+        bundler-cache: false
+    - name: Install GitHub Pages dependencies
+      run: gem install github-pages --version 232 --no-document --quiet > "$RUNNER_TEMP/ruby-deps.log" 2>&1 || { tail -60 "$RUNNER_TEMP/ruby-deps.log"; exit 1; }
+    - name: Set up Python without cache
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install isolated browser tools
+      run: |
+        python -m pip install --disable-pip-version-check --no-cache-dir -q playwright==1.56.0 beautifulsoup4==4.14.2
+        python -m playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/browser-deps.log" 2>&1 || { tail -60 "$RUNNER_TEMP/browser-deps.log"; exit 1; }
+    - name: Final release gate - exact commit and offline IndexNow only
+      env:
+        RUBYOPT: -rgithub-pages
+        JEKYLL_ENV: production
+        PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+        JEKYLL_BUILD_REVISION: c5176984238515e520930247ea6e03531cd87173
+        JEKYLL_GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        python - <<'PY'
+        from pathlib import Path
+        import hashlib, json, os, subprocess, textwrap
+        BASE='c5176984238515e520930247ea6e03531cd87173'
+        HEAD='48740f3fe1a0d2eab456feecb37fcb853f2c3752'
+        PREV='38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1'
+        BLOB='7fd50767ff4dc5d3b553a6db5b1dc319e96bf9a7'
+        TARGET='services/private-driver-ibiza.html'
+        URL='https://ibizaprivatedrivers.com/'+TARGET
+        ALLOWED={TARGET,'sitemap.xml','sitemap-priority.xml'}
+        def run(*args):
+            return subprocess.check_output(args,text=True).strip()
+        def source(ref,path):
+            return subprocess.check_output(['git','show',ref+':'+path])
+        def all_refs():
+            return dict(x.split()[::-1] for x in run('git','ls-remote','origin','refs/heads/*','refs/pull/*/head').splitlines())
+        before=all_refs()
+        assert before['refs/heads/main']==BASE
+        assert before['refs/heads/draft/2026-12-18-ipd-itinerary-brief']==HEAD
+        assert set(run('git','diff','--name-only',PREV,HEAD).splitlines())==ALLOWED
+        old=source(PREV,TARGET);new=source(HEAD,TARGET)
+        assert new==old.replace(b'"dateModified": "2026-12-11"',b'"dateModified": "2026-12-19"')
+        assert new.count(b'"dateModified": "2026-12-19"')==1
+        assert hashlib.sha1(b'blob '+str(len(new)).encode()+b'\0'+new).hexdigest()==BLOB
+        old_tag=('<loc>'+URL+'</loc><lastmod>2026-12-11</lastmod>').encode()
+        new_tag=old_tag.replace(b'2026-12-11',b'2026-12-19')
+        for name in ('sitemap.xml','sitemap-priority.xml'):
+            a,b=source(PREV,name),source(HEAD,name)
+            assert a.count(old_tag)==1 and b==a.replace(old_tag,new_tag),name
+            assert source(BASE,name)==a,name
+        raw=Path('.github/qa/pr69_isolated.py').read_bytes()
+        assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='cf22be4a8bb198c35c84f36adcc35f9d56577d7a'
+        s=raw.decode()
+        replacements=[
+        ("HEAD = '310cfce92e9f03a4a536a6a181a0608e8461582d'", "HEAD = '"+HEAD+"'"),
+        ('4456d78228a8e8726e349e977e5fef0541cade97',BLOB),
+        ('for width in (320,375,430,1280):','for width in (320,375,430,480,481,1280):'),
+        ("check('Exactly one changed source file', run('git', 'diff', '--name-only', BASE, HEAD) == TARGET)","check('Only page and its two date records change', set(run('git', 'diff', '--name-only', BASE, HEAD).splitlines()) == RELEASE_ALLOWED)"),
+        ("differences == [TARGET]",'set(differences) == RELEASE_ALLOWED'),
+        ("check(name + ' byte unchanged', (b / name).read_bytes() == (c / name).read_bytes())","check(name + ' only target lastmod changes', (b / name).read_bytes().replace(RELEASE_OLD_TAG, RELEASE_NEW_TAG) == (c / name).read_bytes())")]
+        for old_text,new_text in replacements:
+            assert s.count(old_text)==1,old_text
+            s=s.replace(old_text,new_text)
+        helper='''
+        def qa_contact_click(page, selector):
+            contact=page.locator(selector).first
+            if page.locator('#ipd-consent').count():
+                previous=page.evaluate('(key)=>localStorage.getItem(key)', KEY)
+                contact.dispatch_event('click')
+                assert page.evaluate('(key)=>localStorage.getItem(key)', KEY)==previous
+            else:
+                contact.click()
 
-          NEW_HEAD = '38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1'
-          OLD_HEAD = '310cfce92e9f03a4a536a6a181a0608e8461582d'
-          NEW_BLOB = '070ae15747b93e9b2f1ac600f40c083cf37cf06f'
-          TARGET = 'services/private-driver-ibiza.html'
-          raw = Path('.github/qa/pr69_isolated.py').read_bytes()
-          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest() == 'cf22be4a8bb198c35c84f36adcc35f9d56577d7a', 'QA source changed'
-          s = raw.decode('utf-8')
-          old = subprocess.check_output(['git','show',OLD_HEAD+':'+TARGET])
-          new = subprocess.check_output(['git','show',NEW_HEAD+':'+TARGET])
-          assert re.sub(rb'\n<style id="ipd-itinerary-mobile-contact-layout">.*?</style>\n',b'',new,flags=re.S) == old, 'Unexpected non-CSS change'
-          assert subprocess.check_output(['git','diff','--name-only',OLD_HEAD,NEW_HEAD],text=True).strip() == TARGET
-          assert new.count(b'id="ipd-itinerary-mobile-contact-layout"') == 1
-          assert hashlib.sha1(b'blob '+str(len(new)).encode()+b'\0'+new).hexdigest() == NEW_BLOB
-          for old_text,new_text in [("HEAD = '"+OLD_HEAD+"'","HEAD = '"+NEW_HEAD+"'"),('4456d78228a8e8726e349e977e5fef0541cade97',NEW_BLOB),('for width in (320,375,430,1280):','for width in (320,375,430,480,481,1280):')]:
-              assert s.count(old_text)==1, old_text
-              s=s.replace(old_text,new_text)
-          out=Path(os.environ['RUNNER_TEMP'])/'ipd-pr69-v1-exact'
-          out.mkdir(exist_ok=True)
-          shots=[]
-          helper='''
-          def qa_contact_click(page, selector):
-              contact=page.locator(selector).first
-              if page.locator('#ipd-consent').count():
-                  previous=page.evaluate('(key)=>localStorage.getItem(key)', KEY)
-                  contact.dispatch_event('click')
-                  assert page.evaluate('(key)=>localStorage.getItem(key)', KEY)==previous
-              else:
-                  contact.click()
-
-          def qa_shot(page, name, full=False):
-              path=V1_OUT/(name+'.jpg')
-              page.screenshot(path=str(path),type='jpeg',quality=82,full_page=full,animations='disabled')
-              V1_SHOTS.append({'file':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'bytes':path.stat().st_size})
-
-          '''
-          marker='def check(name, condition, detail=None):'
-          assert s.count(marker)==1
-          s=s.replace(marker,helper+marker)
-          assert s.count('page.locator(selector).first.click(force=True)')==3
-          s=s.replace('page.locator(selector).first.click(force=True)','qa_contact_click(page, selector)')
-          extra=textwrap.dedent('''\
-          if label == 'candidate':
-              layout=page.evaluate("""() => {
-                const a=document.querySelector('#ipd-whatsapp-float');
-                const f=document.querySelector('footer');
-                const r=a.getBoundingClientRect(), q=f.getBoundingClientRect();
-                const p=document.querySelector('header.hero .actions a[href*="wa.me"]');
-                return {position:getComputedStyle(a).position,top:r.top,footerBottom:q.bottom,
-                  left:r.left,right:r.right,width:r.width,height:r.height,href:a.href,
-                  label:a.getAttribute('aria-label'),primaryVisible:!!p && p.getBoundingClientRect().width>0};
-              }""")
-              check('V1 usable contact '+engine+str(width),layout['width']>=44 and layout['height']>=44 and layout['left']>=0 and layout['right']<=width and 'wa.me/34613756211' in layout['href'] and bool(layout['label']) and layout['primaryVisible'],layout)
-              check('V1 responsive position '+engine+str(width),(layout['position']=='static' and layout['top']>=layout['footerBottom']) if width<=480 else layout['position']=='fixed',layout)
-              page.locator('#ipd-whatsapp-float').focus()
-              check('V1 keyboard focus '+engine+str(width),page.evaluate('document.activeElement.id')=='ipd-whatsapp-float')
-              row['v1Layout']=layout
-          if engine=='chromium':
-              page.evaluate('document.activeElement && document.activeElement.blur()')
-              page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
-              page.wait_for_timeout(200)
-              if label=='candidate' and width in (320,375,480,1280):
-                  qa_shot(page,'candidate-'+str(width)+'-top')
-                  if width in (320,1280):
-                      qa_shot(page,'candidate-'+str(width)+'-full',full=True)
-                  page.evaluate("window.scrollTo({top:document.documentElement.scrollHeight,left:0,behavior:'instant'})")
-                  page.wait_for_timeout(200)
-                  qa_shot(page,'candidate-'+str(width)+'-bottom')
-              elif label=='base' and width==320:
-                  qa_shot(page,'base-320-full',full=True)
-          ''')
-          marker="                    REPORT['browsers'].append(row)"
-          assert s.count(marker)==1
-          s=s.replace(marker,textwrap.indent(extra,'                    ')+marker)
-          marker="    print('PR69_RESULT', json.dumps(REPORT, ensure_ascii=False), flush=True)"
-          assert s.count(marker)==1
-          s=s.replace(marker,"    REPORT['sourceMode']='Exact committed PR candidate; no source overlays'\n    REPORT['previousHead']=V1_OLD_HEAD\n    REPORT['sourceBlob']=V1_BLOB\n    REPORT['cssOnlyChangeVerified']=True\n    REPORT['screenshots']=V1_SHOTS\n    REPORT['qaRunId']=os.environ['GITHUB_RUN_ID']\n    REPORT['qaCommit']=os.environ['GITHUB_SHA']\n    REPORT['visualReviewCompleted']=False\n"+marker)
-          s=s.replace('No paid runners, caches or artifact uploads. Font files remain ephemeral.','No paid runners or caches. Screenshot-only artifact; fonts remain ephemeral.')
-          s=s.replace('No deployment, IndexNow, messages, paid runner, cache, artifact upload or publication approval.','No deployment, IndexNow, messages, paid runner, cache or publication approval. Screenshot-only artifact; one-day retention.')
-          ns={'__name__':'__main__','V1_OUT':out,'V1_SHOTS':shots,'V1_BLOB':NEW_BLOB,'V1_OLD_HEAD':OLD_HEAD}
-          try:
-              exec(compile(s,'pr69_exact_v1.py','exec'),ns)
-              assert len(shots)==11, len(shots)
-              assert ns['REPORT']['completedBrowserCases']==36
-          finally:
-              report=ns.get('REPORT',{})
-              report['sourceMode']='Exact committed PR candidate; no source overlays'
-              report['sourceBlob']=NEW_BLOB
-              report['previousHead']=OLD_HEAD
-              report['screenshots']=shots
-              report['releaseApproved']=False
-              (out/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
-              assert all(p.suffix in ('.jpg','.json') for p in out.iterdir())
-              assert sum(p.stat().st_size for p in out.iterdir())<8*1024*1024
-          PY
-      - name: Preserve screenshots and report only
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ipd-pr69-v1-exact-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/ipd-pr69-v1-exact/*.jpg
-            ${{ runner.temp }}/ipd-pr69-v1-exact/report.json
-          if-no-files-found: warn
-          retention-days: 1
-          compression-level: 0
-          include-hidden-files: false
+        '''
+        assert s.count('def check(name, condition, detail=None):')==1
+        s=s.replace('def check(name, condition, detail=None):',helper+'def check(name, condition, detail=None):')
+        assert s.count('page.locator(selector).first.click(force=True)')==3
+        s=s.replace('page.locator(selector).first.click(force=True)','qa_contact_click(page, selector)')
+        extra=textwrap.dedent('''\
+        if label == 'candidate':
+            layout=page.evaluate("""() => {
+              const a=document.querySelector('#ipd-whatsapp-float'),f=document.querySelector('footer');
+              const r=a.getBoundingClientRect(),q=f.getBoundingClientRect();
+              const p=document.querySelector('header.hero .actions a[href*="wa.me"]');
+              return {position:getComputedStyle(a).position,top:r.top,footerBottom:q.bottom,
+                left:r.left,right:r.right,width:r.width,height:r.height,href:a.href,
+                label:a.getAttribute('aria-label'),primaryVisible:!!p&&p.getBoundingClientRect().width>0};
+            }""")
+            check('V1 usable contact '+engine+str(width),layout['width']>=44 and layout['height']>=44 and layout['left']>=0 and layout['right']<=width and 'wa.me/34613756211' in layout['href'] and bool(layout['label']) and layout['primaryVisible'],layout)
+            check('V1 responsive position '+engine+str(width),(layout['position']=='static' and layout['top']>=layout['footerBottom']) if width<=480 else layout['position']=='fixed',layout)
+            page.locator('#ipd-whatsapp-float').focus()
+            check('V1 keyboard focus '+engine+str(width),page.evaluate('document.activeElement.id')=='ipd-whatsapp-float')
+            row['v1Layout']=layout
+        ''')
+        marker="                    REPORT['browsers'].append(row)"
+        assert s.count(marker)==1
+        s=s.replace(marker,textwrap.indent(extra,'                    ')+marker)
+        ns={'__name__':'__main__','RELEASE_ALLOWED':ALLOWED,'RELEASE_OLD_TAG':old_tag,'RELEASE_NEW_TAG':new_tag}
+        exec(compile(s,'pr69_authorized_release_validation.py','exec'),ns)
+        r=ns['REPORT']
+        assert r['failed']==0 and r['completedBrowserCases']==36
+        candidate=ns['WORK']/'candidate'
+        # Existing IndexNow logic is executed OFFLINE; notify() is never called.
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('indexnow_release_check',candidate/'.github/scripts/indexnow.py')
+        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+        assert source(BASE,'.github/scripts/indexnow.py')==source(HEAD,'.github/scripts/indexnow.py')
+        assert source(BASE,'.github/workflows/indexnow.yml')==source(HEAD,'.github/workflows/indexnow.yml')
+        old_sitemap=source(BASE,'sitemap.xml')
+        cwd=Path.cwd()
+        os.chdir(candidate)
+        try:
+            subprocess.run(['python','-m','unittest','discover','-s','.github/scripts','-p','test_indexnow.py','-v'],check=True)
+            current=mod.check_local()
+            old_urls=mod.sitemap_urls(old_sitemap)
+            selected=mod.select_urls(old_urls,current,ALLOWED)
+            assert selected=={URL},selected
+        finally:
+            os.chdir(cwd)
+        after=all_refs()
+        assert before==after,'A repository ref changed during validation'
+        print('RELEASE_GATE',json.dumps({'base':BASE,'head':HEAD,'sourceBlob':BLOB,'passed':r['passed'],'failed':r['failed'],'cases':r['completedBrowserCases'],'generalUrls':99,'priorityUrls':33,'dateModified':'2026-12-19','dateOnlyDeltaFromValidatedCandidate':True,'indexNowOfflineSelection':sorted(selected),'externalBrowserRequestsForwarded':r['externalBrowserRequestsForwarded'],'allRefsUnchanged':True,'refsBefore':before,'refsAfter':after,'publicationPerformedByQA':False,'artifactsUploaded':False,'paidServicesUsed':False},ensure_ascii=False),flush=True)
+        PY
