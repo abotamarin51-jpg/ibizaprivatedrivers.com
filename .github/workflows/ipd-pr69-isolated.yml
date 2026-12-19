@@ -75,14 +75,16 @@ jobs:
           s=s.replace(early,"                    if engine == 'chromium' and label == 'candidate' and width in (375,1280):\n                        visual_capture(page, 'candidate-chromium-' + str(width) + '-initial')\n"+early)
           late='                    ctx.close()'
           assert s.count(late)==1
-          s=s.replace(late,'''                    if engine == 'chromium' and (label == 'candidate' or width in (375,1280)):
-                                  visual_capture(page, label + '-' + engine + '-' + str(width) + '-full', full=True)
-                                  if label == 'candidate' and width in (375,1280):
-                                      visual_capture(page, label + '-' + engine + '-' + str(width) + '-brief', page.locator('main > section').nth(1))
-                                      page.locator('.faq details').nth(0).evaluate("el=>el.open=true")
-                                      page.locator('.faq details').nth(1).evaluate("el=>el.open=true")
-                                      visual_capture(page, label + '-' + engine + '-' + str(width) + '-faq', page.locator('.faq'))
-                              ctx.close()'''.replace('\n          ', '\n'))
+          late_code = '\n'.join([
+              "                    if engine == 'chromium' and (label == 'candidate' or width in (375,1280)):",
+              "                        visual_capture(page, label + '-' + engine + '-' + str(width) + '-full', full=True)",
+              "                        if label == 'candidate' and width in (375,1280):",
+              "                            visual_capture(page, label + '-' + engine + '-' + str(width) + '-brief', page.locator('main > section').nth(1))",
+              "                            page.locator('.faq details').nth(0).evaluate('el=>el.open=true')",
+              "                            page.locator('.faq details').nth(1).evaluate('el=>el.open=true')",
+              "                            visual_capture(page, label + '-' + engine + '-' + str(width) + '-faq', page.locator('.faq'))",
+              "                    ctx.close()"])
+          s=s.replace(late,late_code)
           anchor="    print('PR69_RESULT', json.dumps(REPORT, ensure_ascii=False), flush=True)"
           assert s.count(anchor)==1
           extra = "    REPORT['screenshots'] = SHOTS\n    REPORT['visualReviewCompleted'] = False\n    REPORT['captureOnly'] = True\n    REPORT['qaRunId'] = os.environ.get('GITHUB_RUN_ID')\n    REPORT['qaCommit'] = os.environ.get('GITHUB_SHA')\n    REPORT['artifactRetentionDays'] = 1\n    assert len(SHOTS) == 12, ('Unexpected screenshot count', len(SHOTS))\n    assert all(x.suffix == '.jpg' for x in VISUAL.iterdir()), 'Unexpected output type'\n    (VISUAL / 'report.json').write_text(json.dumps(REPORT,ensure_ascii=False,indent=2),encoding='utf-8')\n    assert sum(x.stat().st_size for x in VISUAL.iterdir()) < 8 * 1024 * 1024, 'Screenshot package too large'\n"
