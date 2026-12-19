@@ -36,7 +36,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir 'playwright==1.56.0' 'beautifulsoup4==4.14.2'
           python -m playwright install --with-deps chromium firefox webkit
-      - name: Validate exact commits and capture screenshot evidence
+      - name: Separate visual evidence and consent-gate checks
         env:
           RUBYOPT: '-rgithub-pages'
           JEKYLL_ENV: production
@@ -46,61 +46,172 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          import hashlib, os
-          p = Path('.github/qa/pr69_isolated.py')
-          b = p.read_bytes()
-          assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest() == 'cf22be4a8bb198c35c84f36adcc35f9d56577d7a', 'QA source changed'
-          s = b.decode('utf-8')
-          helper = '''
-          VISUAL = Path(os.environ['RUNNER_TEMP']) / 'ipd-pr69-visual'
-          VISUAL.mkdir(exist_ok=True)
-          SHOTS = []
-          def visual_capture(page, name, locator=None, full=False):
+          import hashlib, json, os, textwrap
+          raw = Path('.github/qa/pr69_isolated.py').read_bytes()
+          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest() == 'cf22be4a8bb198c35c84f36adcc35f9d56577d7a'
+          original = raw.decode('utf-8')
+          out = Path(os.environ['RUNNER_TEMP']) / 'ipd-pr69-visual'
+          out.mkdir(exist_ok=True)
+          result = {'base':'c5176984238515e520930247ea6e03531cd87173','head':'310cfce92e9f03a4a536a6a181a0608e8461582d','qaRunId':os.environ['GITHUB_RUN_ID'],'qaCommit':os.environ['GITHUB_SHA'],'releaseApproved':False,'visualReviewCompleted':False,'artifactRetentionDays':1,'screenshots':[]}
+          cut = '    with sync_playwright() as pw:\n'
+          assert original.count(cut) == 1
+          visual_tail = r'''
+          visual = Path(os.environ['RUNNER_TEMP']) / 'ipd-pr69-visual'
+          shots, diagnostics = [], []
+          def capture(page, name, locator=None, full=False):
               page.evaluate("document.activeElement && document.activeElement.blur()")
               page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
               page.wait_for_timeout(200)
-              target = VISUAL / (name + '.jpg')
+              target = visual / (name + '.jpg')
               if locator is None:
-                  page.screenshot(path=str(target), type='jpeg', quality=82, full_page=full, animations='disabled')
+                  page.screenshot(path=str(target),type='jpeg',quality=82,full_page=full,animations='disabled')
               else:
-                  locator.screenshot(path=str(target), type='jpeg', quality=82, animations='disabled')
-              SHOTS.append({'file':target.name,'bytes':target.stat().st_size,'sha256':hashlib.sha256(target.read_bytes()).hexdigest()})
+                  locator.screenshot(path=str(target),type='jpeg',quality=82,animations='disabled')
+              shots.append({'file':target.name,'bytes':target.stat().st_size,'sha256':hashlib.sha256(target.read_bytes()).hexdigest()})
+          def state(page):
+              return page.evaluate("({choice:localStorage.getItem('ipd_google_consent_v1'),tag:!!document.querySelector('#ipd-google-tag'),events:Array.from(window.dataLayer||[]).map(x=>Array.from(x)).filter(x=>x[0]==='event').map(x=>x[1]),clicks:window.__qaClicks||[]})")
+          def local_context(browser, root, width):
+              ctx = browser.new_context(viewport={'width':width,'height':900},service_workers='block')
+              missing, blocked = [], []
+              def serve(route):
+                  url = route.request.url
+                  if url in fonts:
+                      data, mime = fonts[url]
+                      route.fulfill(status=200,body=data,content_type=mime,headers={'Access-Control-Allow-Origin':'*'})
+                  elif urlsplit(url).netloc == 'ibizaprivatedrivers.com' and route.request.method == 'GET':
+                      path = sitepath(root,url)
+                      if path.is_file():
+                          route.fulfill(status=200,body=path.read_bytes(),content_type=mimetypes.guess_type(str(path))[0] or 'application/octet-stream')
+                      else:
+                          missing.append(url)
+                          route.abort()
+                  else:
+                      blocked.append(url)
+                      route.abort('blockedbyclient')
+              ctx.route('**/*',serve)
+              return ctx, missing, blocked
+          def load(page):
+              page.goto(ORIGIN+'/'+TARGET,wait_until='networkidle')
+              page.evaluate('document.fonts.ready')
+              for image in page.locator('img').all():
+                  image.scroll_into_view_if_needed()
+              page.wait_for_function('Array.from(document.images).every(i=>i.complete&&i.naturalWidth>0)')
+              page.evaluate('window.scrollTo(0,0)')
+          with sync_playwright() as pw:
+              browser = pw.chromium.launch(headless=True)
+              for label, width in [('base',375),('base',1280),('candidate',320),('candidate',375),('candidate',430),('candidate',1280)]:
+                  ctx, missing, blocked = local_context(browser,roots[label],width)
+                  page = ctx.new_page()
+                  errors = []
+                  page.on('pageerror',lambda e: errors.append(str(e)))
+                  load(page)
+                  name = label+'-chromium-'+str(width)
+                  assert state(page)['choice'] is None and not state(page)['events'] and not state(page)['tag']
+                  if label == 'candidate' and width in (375,1280):
+                      capture(page,name+'-initial')
+                  page.locator('[data-consent="denied"]').click()
+                  assert state(page)['choice']=='denied' and not state(page)['events'] and not state(page)['tag']
+                  capture(page,name+'-full',full=True)
+                  if label == 'candidate' and width in (375,1280):
+                      capture(page,name+'-brief',page.locator('main > section').nth(1))
+                      page.locator('.faq details').nth(0).evaluate('el=>el.open=true')
+                      page.locator('.faq details').nth(1).evaluate('el=>el.open=true')
+                      capture(page,name+'-faq',page.locator('.faq'))
+                  assert not missing and not errors and not blocked, (missing,errors,blocked)
+                  assert page.evaluate('Math.max(document.documentElement.scrollWidth,document.body.scrollWidth)-innerWidth') == 0
+                  ctx.close()
+              # Reproduce the old forced-click test with/without an early screenshot.
+              # This is diagnostic only: unexpected consent is retained, never reset to pass.
+              for with_shot in (False,True):
+                  ctx, missing, blocked = local_context(browser,roots['candidate'],375)
+                  page = ctx.new_page()
+                  page.add_init_script("window.__qaClicks=[];document.addEventListener('click',e=>{const t=e.target.closest('a,button,summary')||e.target;window.__qaClicks.push({tag:t.tagName,id:t.id,consent:t.getAttribute('data-consent'),text:t.textContent.trim().slice(0,80),trusted:e.isTrusted});},true)")
+                  load(page)
+                  before = state(page)
+                  if with_shot:
+                      page.evaluate('document.activeElement && document.activeElement.blur()')
+                      page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
+                      page.wait_for_timeout(200)
+                      page.screenshot(type='jpeg',quality=60,animations='disabled')
+                  for idx in range(5):
+                      item=page.locator('.faq details').nth(idx)
+                      item.locator('summary').focus()
+                      page.keyboard.press('Enter')
+                      assert item.get_attribute('open') is not None
+                      page.keyboard.press('Space')
+                      assert item.get_attribute('open') is None
+                  page.evaluate("document.addEventListener('click',e=>{const a=e.target.closest('a[href]');if(a&&/^(https?:|tel:|mailto:|whatsapp:)/i.test(a.getAttribute('href')))e.preventDefault();},true)")
+                  after_keyboard=state(page)
+                  traces=[]
+                  for selector in ['header.hero .actions a[href*="wa.me"]','header.hero .actions a[href^="tel:"]','footer a[href^="mailto:"]']:
+                      page.locator(selector).first.click(force=True)
+                      traces.append({'intended':selector,'state':state(page)})
+                  diagnostics.append({'earlyScreenshot':with_shot,'before':before,'afterKeyboard':after_keyboard,'contacts':traces,'blockedExternal':blocked,'missing':missing})
+                  ctx.close()
+              browser.close()
+          assert len(shots)==12
+          check('Protected refs unchanged after capture',refs()==before_refs)
+          REPORT['screenshots']=shots
+          REPORT['forcedClickDiagnostics']=diagnostics
+          print('VISUAL_CAPTURE_RESULT',json.dumps({'screenshots':len(shots),'diagnostics':diagnostics}),flush=True)
+          '''
+          # The original main uses 'before' for protected refs. Preserve it for diagnostics.
+          prefix=original.split(cut)[0]
+          prefix=prefix.replace('    before = refs()','    before = refs()\n    before_refs = dict(before)')
+          capture_source=prefix+textwrap.indent(textwrap.dedent(visual_tail),'    ')+"\nif __name__ == '__main__':\n    main()\n"
+          ns={'__name__':'__main__'}
+          try:
+              exec(compile(capture_source,'pr69_capture_only.py','exec'),ns)
+              result['visualCapture']=ns['REPORT']
+              result['screenshots']=ns['REPORT']['screenshots']
+              # Do not force clicks through an overlay. Before choosing consent, exercise
+              # the exact contact handlers synthetically; after consent, use normal clicks.
+              # All original 711 assertions remain, plus a no-consent-change assertion.
+              helper='''
+          def qa_contact_click(page, selector):
+              contact=page.locator(selector).first
+              if page.locator('#ipd-consent').count():
+                  previous=page.evaluate('(key)=>localStorage.getItem(key)',KEY)
+                  contact.dispatch_event('click')
+                  assert page.evaluate('(key)=>localStorage.getItem(key)',KEY)==previous, 'Contact handler changed consent'
+              else:
+                  contact.click()
 
           '''
-          anchor='def check(name, condition, detail=None):'
-          assert s.count(anchor)==1
-          s=s.replace(anchor,helper+anchor)
-          early='                    for idx in range(5):'
-          assert s.count(early)==1
-          s=s.replace(early,"                    if engine == 'chromium' and label == 'candidate' and width in (375,1280):\n                        visual_capture(page, 'candidate-chromium-' + str(width) + '-initial')\n"+early)
-          late='                    ctx.close()'
-          assert s.count(late)==1
-          late_code = '\n'.join([
-              "                    if engine == 'chromium' and (label == 'candidate' or width in (375,1280)):",
-              "                        visual_capture(page, label + '-' + engine + '-' + str(width) + '-full', full=True)",
-              "                        if label == 'candidate' and width in (375,1280):",
-              "                            visual_capture(page, label + '-' + engine + '-' + str(width) + '-brief', page.locator('main > section').nth(1))",
-              "                            page.locator('.faq details').nth(0).evaluate('el=>el.open=true')",
-              "                            page.locator('.faq details').nth(1).evaluate('el=>el.open=true')",
-              "                            visual_capture(page, label + '-' + engine + '-' + str(width) + '-faq', page.locator('.faq'))",
-              "                    ctx.close()"])
-          s=s.replace(late,late_code)
-          anchor="    print('PR69_RESULT', json.dumps(REPORT, ensure_ascii=False), flush=True)"
-          assert s.count(anchor)==1
-          extra = "    REPORT['screenshots'] = SHOTS\n    REPORT['visualReviewCompleted'] = False\n    REPORT['captureOnly'] = True\n    REPORT['qaRunId'] = os.environ.get('GITHUB_RUN_ID')\n    REPORT['qaCommit'] = os.environ.get('GITHUB_SHA')\n    REPORT['artifactRetentionDays'] = 1\n    assert len(SHOTS) == 12, ('Unexpected screenshot count', len(SHOTS))\n    assert all(x.suffix == '.jpg' for x in VISUAL.iterdir()), 'Unexpected output type'\n    (VISUAL / 'report.json').write_text(json.dumps(REPORT,ensure_ascii=False,indent=2),encoding='utf-8')\n    assert sum(x.stat().st_size for x in VISUAL.iterdir()) < 8 * 1024 * 1024, 'Screenshot package too large'\n"
-          s=s.replace(anchor,extra+anchor)
-          s=s.replace('No paid runners, caches or artifact uploads. Font files remain ephemeral.', 'No paid runners or caches. Screenshot-only evidence; font files remain ephemeral.')
-          s=s.replace('No deployment, IndexNow, messages, paid runner, cache, artifact upload or publication approval.', 'No deployment, IndexNow, messages, paid runner, cache or publication approval. Screenshot-only artifact, one-day retention.')
-          exec(compile(s,'pr69_visual_in_runner.py','exec'), {'__name__':'__main__'})
+              marker='def check(name, condition, detail=None):'
+              assert original.count(marker)==1
+              functional=original.replace(marker,helper+marker)
+              old='page.locator(selector).first.click(force=True)'
+              assert functional.count(old)==3
+              functional=functional.replace(old,'qa_contact_click(page, selector)')
+              functional=functional.replace('No deployment, IndexNow, messages, paid runner, cache, artifact upload or publication approval.','No deployment, IndexNow, messages, paid runner, cache or publication approval. Separate screenshot artifact only.')
+              fn={'__name__':'__main__'}
+              try:
+                  exec(compile(functional,'pr69_safe_contact_qa.py','exec'),fn)
+              finally:
+                  result['functional']=fn.get('REPORT',{})
+              result['functionalContactMethod']='Synthetic exact-target contact handler checks while consent banner is visible; normal Playwright clicks after explicit consent and withdrawal. No forced contact clicks.'
+              result['completed']=True
+              print('PR69_EVIDENCE_SUMMARY',json.dumps({'passed':result['functional'].get('passed'),'failed':result['functional'].get('failed'),'cases':result['functional'].get('completedBrowserCases'),'screenshots':len(result['screenshots']),'releaseApproved':False}),flush=True)
+          except Exception as exc:
+              result['error']=repr(exc)
+              result['capturePartial']=ns.get('REPORT',{})
+              raise
+          finally:
+              result['files']=[{'file':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in out.glob('*.jpg')]
+              (out/'report.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+              assert all(p.suffix in ('.jpg','.json') for p in out.iterdir())
+              assert sum(p.stat().st_size for p in out.iterdir())<8*1024*1024
           PY
       - name: Preserve screenshots and report only for visual inspection
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ipd-pr69-visual-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/ipd-pr69-visual/*.jpg
             ${{ runner.temp }}/ipd-pr69-visual/report.json
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 1
           compression-level: 0
           include-hidden-files: false
