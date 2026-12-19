@@ -2,7 +2,7 @@ name: IPD PR69 isolated build and browser QA
 'on':
   push:
     branches:
-    - qa/2026-12-18-ipd-pr69-build-browser
+      - qa/2026-12-18-ipd-pr69-build-browser
 permissions:
   contents: read
 concurrency:
@@ -12,139 +12,76 @@ jobs:
   exact-head-readonly:
     if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
-    - name: Checkout QA instructions only
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 1
-        persist-credentials: false
-        show-progress: false
-    - name: Fetch exact release and baseline commits
-      run: git fetch --no-tags origin c5176984238515e520930247ea6e03531cd87173 38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1 48740f3fe1a0d2eab456feecb37fcb853f2c3752
-    - name: Set up Ruby without cache
-      uses: ruby/setup-ruby@v1
-      with:
-        ruby-version: '3.3'
-        bundler-cache: false
-    - name: Install GitHub Pages dependencies
-      run: gem install github-pages --version 232 --no-document --quiet > "$RUNNER_TEMP/ruby-deps.log" 2>&1 || { tail -60 "$RUNNER_TEMP/ruby-deps.log"; exit 1; }
-    - name: Set up Python without cache
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
-    - name: Install isolated browser tools
-      run: |
-        python -m pip install --disable-pip-version-check --no-cache-dir -q playwright==1.56.0 beautifulsoup4==4.14.2
-        python -m playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/browser-deps.log" 2>&1 || { tail -60 "$RUNNER_TEMP/browser-deps.log"; exit 1; }
-    - name: Final release gate - exact commit and offline IndexNow only
-      env:
-        RUBYOPT: -rgithub-pages
-        JEKYLL_ENV: production
-        PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
-        JEKYLL_BUILD_REVISION: c5176984238515e520930247ea6e03531cd87173
-        JEKYLL_GITHUB_TOKEN: ${{ github.token }}
-      run: |
-        python - <<'PY'
-        from pathlib import Path
-        import hashlib, json, os, subprocess, textwrap
-        BASE='c5176984238515e520930247ea6e03531cd87173'
-        HEAD='48740f3fe1a0d2eab456feecb37fcb853f2c3752'
-        PREV='38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1'
-        BLOB='7fd50767ff4dc5d3b553a6db5b1dc319e96bf9a7'
-        TARGET='services/private-driver-ibiza.html'
-        URL='https://ibizaprivatedrivers.com/'+TARGET
-        ALLOWED={TARGET,'sitemap.xml','sitemap-priority.xml'}
-        def run(*args):
-            return subprocess.check_output(args,text=True).strip()
-        def source(ref,path):
-            return subprocess.check_output(['git','show',ref+':'+path])
-        def all_refs():
-            return dict(x.split()[::-1] for x in run('git','ls-remote','origin','refs/heads/*','refs/pull/*/head').splitlines())
-        before=all_refs()
-        assert before['refs/heads/main']==BASE
-        assert before['refs/heads/draft/2026-12-18-ipd-itinerary-brief']==HEAD
-        assert set(run('git','diff','--name-only',PREV,HEAD).splitlines())==ALLOWED
-        old=source(PREV,TARGET);new=source(HEAD,TARGET)
-        assert new==old.replace(b'"dateModified": "2026-12-11"',b'"dateModified": "2026-12-19"')
-        assert new.count(b'"dateModified": "2026-12-19"')==1
-        assert hashlib.sha1(b'blob '+str(len(new)).encode()+b'\0'+new).hexdigest()==BLOB
-        old_tag=('<loc>'+URL+'</loc><lastmod>2026-12-11</lastmod>').encode()
-        new_tag=old_tag.replace(b'2026-12-11',b'2026-12-19')
-        for name in ('sitemap.xml','sitemap-priority.xml'):
-            a,b=source(PREV,name),source(HEAD,name)
-            assert a.count(old_tag)==1 and b==a.replace(old_tag,new_tag),name
-            assert source(BASE,name)==a,name
-        raw=Path('.github/qa/pr69_isolated.py').read_bytes()
-        assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='cf22be4a8bb198c35c84f36adcc35f9d56577d7a'
-        s=raw.decode()
-        replacements=[
-        ("HEAD = '310cfce92e9f03a4a536a6a181a0608e8461582d'", "HEAD = '"+HEAD+"'"),
-        ('4456d78228a8e8726e349e977e5fef0541cade97',BLOB),
-        ('for width in (320,375,430,1280):','for width in (320,375,430,480,481,1280):'),
-        ("check('Exactly one changed source file', run('git', 'diff', '--name-only', BASE, HEAD) == TARGET)","check('Only page and its two date records change', set(run('git', 'diff', '--name-only', BASE, HEAD).splitlines()) == RELEASE_ALLOWED)"),
-        ("differences == [TARGET]",'set(differences) == RELEASE_ALLOWED'),
-        ("check(name + ' byte unchanged', (b / name).read_bytes() == (c / name).read_bytes())","check(name + ' only target lastmod changes', (b / name).read_bytes().replace(RELEASE_OLD_TAG, RELEASE_NEW_TAG) == (c / name).read_bytes())")]
-        for old_text,new_text in replacements:
-            assert s.count(old_text)==1,old_text
-            s=s.replace(old_text,new_text)
-        helper='''
-        def qa_contact_click(page, selector):
-            contact=page.locator(selector).first
-            if page.locator('#ipd-consent').count():
-                previous=page.evaluate('(key)=>localStorage.getItem(key)', KEY)
-                contact.dispatch_event('click')
-                assert page.evaluate('(key)=>localStorage.getItem(key)', KEY)==previous
+      - name: Checkout QA instructions only
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          show-progress: false
+      - name: Verify published bytes using three public GET requests only
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, subprocess
+          from datetime import datetime, timezone
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+          import xml.etree.ElementTree as ET
+          MAIN = '5ff50800efe19d9fed9ce1ce0845df850ac42dda'
+          HEAD = '48740f3fe1a0d2eab456feecb37fcb853f2c3752'
+          ORIGIN = 'https://ibizaprivatedrivers.com'
+          TARGET = 'services/private-driver-ibiza.html'
+          EXPECTED = {
+            TARGET:'7fd50767ff4dc5d3b553a6db5b1dc319e96bf9a7',
+            'sitemap.xml':'2a006e697ba51df1a92b72d10fecbaa459cdc4b0',
+            'sitemap-priority.xml':'6d153b791deaa61dfe1ae1a6e208823e21a8bb50'
+          }
+          PROTECTED = {
+            46:'fdd221a4bedc15c7b8c128bbb2664e38969f7116',
+            57:'e0c9358c14f65d14dd28808c8483e3969321e9e1',
+            60:'17389a9799dd2c12ec84ae49b464bcef0fabebc8',
+            61:'d67fccc88ecdd1283dbce011c68df133d43488db',
+            62:'ed45fb14dab4d1bd425920d660749be120355d4e',
+            65:'46b2623b3683412bf7d25ae742d81d338b82bc11',
+            68:'2d0c75e4d0666b36b03814797be54b1807e38102'
+          }
+          def refs():
+            output=subprocess.check_output(['git','ls-remote','origin','refs/heads/*','refs/pull/*/head'],text=True)
+            return dict(line.split()[::-1] for line in output.splitlines())
+          before=refs()
+          assert before.get('refs/heads/main')==MAIN, 'Main differs from authorized merge'
+          assert before.get('refs/pull/69/head')==HEAD, 'PR69 head changed'
+          for number,sha in PROTECTED.items():
+            assert before.get('refs/pull/%d/head'%number)==sha, 'Protected PR changed: '+str(number)
+          class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self,req,fp,code,msg,headers,newurl):
+              return None
+          opener=build_opener(NoRedirect())
+          rows=[]
+          for path,expected_blob in EXPECTED.items():
+            url=ORIGIN+'/'+path
+            req=Request(url,headers={'User-Agent':'IPD-Authorized-Release-Verification/1.0','Cache-Control':'no-cache','Pragma':'no-cache'},method='GET')
+            with opener.open(req,timeout=30) as response:
+              assert response.status==200 and response.url==url, 'Unexpected live response: '+path
+              body=response.read(4000001)
+              assert len(body)<4000001, 'Unexpected size'
+              blob=hashlib.sha1(b'blob '+str(len(body)).encode()+b'\0'+body).hexdigest()
+              assert blob==expected_blob, 'Live bytes differ: '+path+' '+blob
+              row={'path':path,'status':response.status,'gitBlob':blob,'bytes':len(body),'exactExpectedBytes':True,'etag':response.headers.get('ETag'),'lastModifiedHeader':response.headers.get('Last-Modified')}
+            if path.endswith('.xml'):
+              root=ET.fromstring(body)
+              entries=root.findall('{*}url')
+              urls=[x.find('{*}loc').text for x in entries]
+              expected_count=33 if 'priority' in path else 99
+              assert len(urls)==len(set(urls))==expected_count
+              target=[x for x in entries if x.find('{*}loc').text==ORIGIN+'/'+TARGET]
+              assert len(target)==1 and target[0].find('{*}lastmod').text=='2026-12-19'
+              row.update(uniqueUrls=expected_count,targetLastmod='2026-12-19')
             else:
-                contact.click()
-
-        '''
-        assert s.count('def check(name, condition, detail=None):')==1
-        s=s.replace('def check(name, condition, detail=None):',helper+'def check(name, condition, detail=None):')
-        assert s.count('page.locator(selector).first.click(force=True)')==3
-        s=s.replace('page.locator(selector).first.click(force=True)','qa_contact_click(page, selector)')
-        extra=textwrap.dedent('''\
-        if label == 'candidate':
-            layout=page.evaluate("""() => {
-              const a=document.querySelector('#ipd-whatsapp-float'),f=document.querySelector('footer');
-              const r=a.getBoundingClientRect(),q=f.getBoundingClientRect();
-              const p=document.querySelector('header.hero .actions a[href*="wa.me"]');
-              return {position:getComputedStyle(a).position,top:r.top,footerBottom:q.bottom,
-                left:r.left,right:r.right,width:r.width,height:r.height,href:a.href,
-                label:a.getAttribute('aria-label'),primaryVisible:!!p&&p.getBoundingClientRect().width>0};
-            }""")
-            check('V1 usable contact '+engine+str(width),layout['width']>=44 and layout['height']>=44 and layout['left']>=0 and layout['right']<=width and 'wa.me/34613756211' in layout['href'] and bool(layout['label']) and layout['primaryVisible'],layout)
-            check('V1 responsive position '+engine+str(width),(layout['position']=='static' and layout['top']>=layout['footerBottom']) if width<=480 else layout['position']=='fixed',layout)
-            page.locator('#ipd-whatsapp-float').focus()
-            check('V1 keyboard focus '+engine+str(width),page.evaluate('document.activeElement.id')=='ipd-whatsapp-float')
-            row['v1Layout']=layout
-        ''')
-        marker="                    REPORT['browsers'].append(row)"
-        assert s.count(marker)==1
-        s=s.replace(marker,textwrap.indent(extra,'                    ')+marker)
-        ns={'__name__':'__main__','RELEASE_ALLOWED':ALLOWED,'RELEASE_OLD_TAG':old_tag,'RELEASE_NEW_TAG':new_tag}
-        exec(compile(s,'pr69_authorized_release_validation.py','exec'),ns)
-        r=ns['REPORT']
-        assert r['failed']==0 and r['completedBrowserCases']==36
-        candidate=ns['WORK']/'candidate'
-        # Existing IndexNow logic is executed OFFLINE; notify() is never called.
-        import importlib.util
-        spec=importlib.util.spec_from_file_location('indexnow_release_check',candidate/'.github/scripts/indexnow.py')
-        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
-        assert source(BASE,'.github/scripts/indexnow.py')==source(HEAD,'.github/scripts/indexnow.py')
-        assert source(BASE,'.github/workflows/indexnow.yml')==source(HEAD,'.github/workflows/indexnow.yml')
-        old_sitemap=source(BASE,'sitemap.xml')
-        cwd=Path.cwd()
-        os.chdir(candidate)
-        try:
-            subprocess.run(['python','-m','unittest','discover','-s','.github/scripts','-p','test_indexnow.py','-v'],check=True)
-            current=mod.check_local()
-            old_urls=mod.sitemap_urls(old_sitemap)
-            selected=mod.select_urls(old_urls,current,ALLOWED)
-            assert selected=={URL},selected
-        finally:
-            os.chdir(cwd)
-        after=all_refs()
-        assert before==after,'A repository ref changed during validation'
-        print('RELEASE_GATE',json.dumps({'base':BASE,'head':HEAD,'sourceBlob':BLOB,'passed':r['passed'],'failed':r['failed'],'cases':r['completedBrowserCases'],'generalUrls':99,'priorityUrls':33,'dateModified':'2026-12-19','dateOnlyDeltaFromValidatedCandidate':True,'indexNowOfflineSelection':sorted(selected),'externalBrowserRequestsForwarded':r['externalBrowserRequestsForwarded'],'allRefsUnchanged':True,'refsBefore':before,'refsAfter':after,'publicationPerformedByQA':False,'artifactsUploaded':False,'paidServicesUsed':False},ensure_ascii=False),flush=True)
-        PY
+              assert b'"dateModified": "2026-12-19"' in body
+              assert b'ipd-itinerary-mobile-contact-layout' in body
+              assert b'Discuss my Ibiza itinerary' in body
+            rows.append(row)
+          assert refs()==before, 'Repository refs changed during verification'
+          print('LIVE_RELEASE_VERIFIED',json.dumps({'timestampUtc':datetime.now(timezone.utc).isoformat(),'main':MAIN,'prHead':HEAD,'rows':rows,'publicGetRequests':3,'postRequests':0,'browserOrAnalyticsExecuted':False,'manualIndexingRequests':0,'allRefsUnchangedDuringVerification':True,'protectedHeadsMatch':True,'artifactsUploaded':False,'paidServicesUsed':False},ensure_ascii=False),flush=True)
+          PY
