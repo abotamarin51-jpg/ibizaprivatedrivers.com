@@ -36,14 +36,69 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir 'playwright==1.56.0' 'beautifulsoup4==4.14.2'
           python -m playwright install --with-deps chromium firefox webkit
-      - name: Compile exact base and candidate and exercise local browser fixtures
+      - name: Validate exact commits and capture screenshot evidence
         env:
-          # Load Pages' default configuration (plugins AND Primer theme) for
-          # both isolated builds, not a partial hand-picked plugin list.
           RUBYOPT: '-rgithub-pages'
           JEKYLL_ENV: production
           PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
-          # Equal fixed build metadata isolates the intended source change.
           JEKYLL_BUILD_REVISION: c5176984238515e520930247ea6e03531cd87173
           JEKYLL_GITHUB_TOKEN: ${{ github.token }}
-        run: python .github/qa/pr69_isolated.py
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, os
+          p = Path('.github/qa/pr69_isolated.py')
+          b = p.read_bytes()
+          assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest() == 'cf22be4a8bb198c35c84f36adcc35f9d56577d7a', 'QA source changed'
+          s = b.decode('utf-8')
+          helper = '''
+          VISUAL = Path(os.environ['RUNNER_TEMP']) / 'ipd-pr69-visual'
+          VISUAL.mkdir(exist_ok=True)
+          SHOTS = []
+          def visual_capture(page, name, locator=None, full=False):
+              page.evaluate("document.activeElement && document.activeElement.blur()")
+              page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
+              page.wait_for_timeout(200)
+              target = VISUAL / (name + '.jpg')
+              if locator is None:
+                  page.screenshot(path=str(target), type='jpeg', quality=82, full_page=full, animations='disabled')
+              else:
+                  locator.screenshot(path=str(target), type='jpeg', quality=82, animations='disabled')
+              SHOTS.append({'file':target.name,'bytes':target.stat().st_size,'sha256':hashlib.sha256(target.read_bytes()).hexdigest()})
+
+          '''
+          anchor='def check(name, condition, detail=None):'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,helper+anchor)
+          early='                    for idx in range(5):'
+          assert s.count(early)==1
+          s=s.replace(early,"                    if engine == 'chromium' and label == 'candidate' and width in (375,1280):\n                        visual_capture(page, 'candidate-chromium-' + str(width) + '-initial')\n"+early)
+          late='                    ctx.close()'
+          assert s.count(late)==1
+          s=s.replace(late,'''                    if engine == 'chromium' and (label == 'candidate' or width in (375,1280)):
+                                  visual_capture(page, label + '-' + engine + '-' + str(width) + '-full', full=True)
+                                  if label == 'candidate' and width in (375,1280):
+                                      visual_capture(page, label + '-' + engine + '-' + str(width) + '-brief', page.locator('main > section').nth(1))
+                                      page.locator('.faq details').nth(0).evaluate("el=>el.open=true")
+                                      page.locator('.faq details').nth(1).evaluate("el=>el.open=true")
+                                      visual_capture(page, label + '-' + engine + '-' + str(width) + '-faq', page.locator('.faq'))
+                              ctx.close()'''.replace('\n          ', '\n'))
+          anchor="    print('PR69_RESULT', json.dumps(REPORT, ensure_ascii=False), flush=True)"
+          assert s.count(anchor)==1
+          extra = "    REPORT['screenshots'] = SHOTS\n    REPORT['visualReviewCompleted'] = False\n    REPORT['captureOnly'] = True\n    REPORT['qaRunId'] = os.environ.get('GITHUB_RUN_ID')\n    REPORT['qaCommit'] = os.environ.get('GITHUB_SHA')\n    REPORT['artifactRetentionDays'] = 1\n    assert len(SHOTS) == 12, ('Unexpected screenshot count', len(SHOTS))\n    assert all(x.suffix == '.jpg' for x in VISUAL.iterdir()), 'Unexpected output type'\n    (VISUAL / 'report.json').write_text(json.dumps(REPORT,ensure_ascii=False,indent=2),encoding='utf-8')\n    assert sum(x.stat().st_size for x in VISUAL.iterdir()) < 8 * 1024 * 1024, 'Screenshot package too large'\n"
+          s=s.replace(anchor,extra+anchor)
+          s=s.replace('No paid runners, caches or artifact uploads. Font files remain ephemeral.', 'No paid runners or caches. Screenshot-only evidence; font files remain ephemeral.')
+          s=s.replace('No deployment, IndexNow, messages, paid runner, cache, artifact upload or publication approval.', 'No deployment, IndexNow, messages, paid runner, cache or publication approval. Screenshot-only artifact, one-day retention.')
+          exec(compile(s,'pr69_visual_in_runner.py','exec'), {'__name__':'__main__'})
+          PY
+      - name: Preserve screenshots and report only for visual inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipd-pr69-visual-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/ipd-pr69-visual/*.jpg
+            ${{ runner.temp }}/ipd-pr69-visual/report.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          include-hidden-files: false
