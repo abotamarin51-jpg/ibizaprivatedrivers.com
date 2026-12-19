@@ -20,7 +20,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Retrieve exact candidate read-only
-        run: git fetch --no-tags origin 310cfce92e9f03a4a536a6a181a0608e8461582d
+        run: git fetch --no-tags origin 38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1
       - name: Set up Ruby without cache
         uses: ruby/setup-ruby@v1
         with:
@@ -36,7 +36,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir 'playwright==1.56.0' 'beautifulsoup4==4.14.2'
           python -m playwright install --with-deps chromium firefox webkit
-      - name: Validate isolated V1 CSS overlay without changing the PR
+      - name: Validate exact committed V1 candidate without publishing
         env:
           RUBYOPT: '-rgithub-pages'
           JEKYLL_ENV: production
@@ -46,100 +46,110 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          import hashlib, json, os, textwrap
+          import hashlib, json, os, re, subprocess, textwrap
+
+          NEW_HEAD = '38c7a8969f4e43e5dda79f0e1b590e1b1f2745c1'
+          OLD_HEAD = '310cfce92e9f03a4a536a6a181a0608e8461582d'
+          NEW_BLOB = '070ae15747b93e9b2f1ac600f40c083cf37cf06f'
+          TARGET = 'services/private-driver-ibiza.html'
           raw = Path('.github/qa/pr69_isolated.py').read_bytes()
-          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest() == 'cf22be4a8bb198c35c84f36adcc35f9d56577d7a'
+          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest() == 'cf22be4a8bb198c35c84f36adcc35f9d56577d7a', 'QA source changed'
           s = raw.decode('utf-8')
-          css = "\n<style id=\"ipd-itinerary-mobile-contact\">\n/* Keep this page's WhatsApp shortcut in normal flow on narrow screens. */\n@media (max-width: 480px) {\n  body #ipd-whatsapp-float {\n    position: static;\n    margin: 18px 6vw 24px auto;\n  }\n}\n</style>\n"
-          expected_blob = '7420e75d8991ae1a17bb63aee3f3a4c507c1048c'
-          out = Path(os.environ['RUNNER_TEMP']) / 'ipd-pr69-v1'
+          old = subprocess.check_output(['git','show',OLD_HEAD+':'+TARGET])
+          new = subprocess.check_output(['git','show',NEW_HEAD+':'+TARGET])
+          assert re.sub(rb'\n<style id="ipd-itinerary-mobile-contact-layout">.*?</style>\n',b'',new,flags=re.S) == old, 'Unexpected non-CSS change'
+          assert subprocess.check_output(['git','diff','--name-only',OLD_HEAD,NEW_HEAD],text=True).strip() == TARGET
+          assert new.count(b'id="ipd-itinerary-mobile-contact-layout"') == 1
+          assert hashlib.sha1(b'blob '+str(len(new)).encode()+b'\0'+new).hexdigest() == NEW_BLOB
+          for old_text,new_text in [("HEAD = '"+OLD_HEAD+"'","HEAD = '"+NEW_HEAD+"'"),('4456d78228a8e8726e349e977e5fef0541cade97',NEW_BLOB),('for width in (320,375,430,1280):','for width in (320,375,430,480,481,1280):')]:
+              assert s.count(old_text)==1, old_text
+              s=s.replace(old_text,new_text)
+          out=Path(os.environ['RUNNER_TEMP'])/'ipd-pr69-v1-exact'
           out.mkdir(exist_ok=True)
-          shots = []
-          marker = "        output = WORK / (label + '-site')"
-          assert s.count(marker) == 1
-          patch = '''        if label == 'candidate':
-                      original_html = (source / TARGET).read_text(encoding='utf-8')
-                      assert original_html.count('</head>') == 1
-                      fixed_html = original_html.replace('</head>', V1_CSS + '</head>')
-                      assert fixed_html.replace(V1_CSS, '') == original_html
-                      (source / TARGET).write_text(fixed_html, encoding='utf-8')
-                      check('V1 exact proposed source blob', run('git', 'hash-object', str(source / TARGET)) == V1_BLOB)
-          '''
-          s = s.replace(marker, patch + marker)
-          helper = '''
+          shots=[]
+          helper='''
           def qa_contact_click(page, selector):
-              contact = page.locator(selector).first
+              contact=page.locator(selector).first
               if page.locator('#ipd-consent').count():
-                  previous = page.evaluate('(key)=>localStorage.getItem(key)', KEY)
+                  previous=page.evaluate('(key)=>localStorage.getItem(key)', KEY)
                   contact.dispatch_event('click')
-                  assert page.evaluate('(key)=>localStorage.getItem(key)', KEY) == previous
+                  assert page.evaluate('(key)=>localStorage.getItem(key)', KEY)==previous
               else:
                   contact.click()
 
+          def qa_shot(page, name, full=False):
+              path=V1_OUT/(name+'.jpg')
+              page.screenshot(path=str(path),type='jpeg',quality=82,full_page=full,animations='disabled')
+              V1_SHOTS.append({'file':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'bytes':path.stat().st_size})
+
           '''
-          marker = 'def check(name, condition, detail=None):'
-          assert s.count(marker) == 1
-          s = s.replace(marker, helper + marker)
-          assert s.count('page.locator(selector).first.click(force=True)') == 3
-          s = s.replace('page.locator(selector).first.click(force=True)', 'qa_contact_click(page, selector)')
-          marker = "                    REPORT['browsers'].append(row)"
-          assert s.count(marker) == 1
-          extra = '''                    if label == 'candidate':
-                                  layout = page.evaluate("""() => {
-                                    const a=document.querySelector('#ipd-whatsapp-float');
-                                    const f=document.querySelector('footer');
-                                    const r=a.getBoundingClientRect(), q=f.getBoundingClientRect();
-                                    return {position:getComputedStyle(a).position,top:r.top,footerBottom:q.bottom,
-                                      left:r.left,right:r.right,width:r.width,height:r.height,href:a.href,
-                                      label:a.getAttribute('aria-label')};
-                                  }""")
-                                  check('V1 contact remains usable '+engine+str(width),
-                                        layout['width'] >= 44 and layout['height'] >= 44 and
-                                        layout['left'] >= 0 and layout['right'] <= width and
-                                        'wa.me/34613756211' in layout['href'] and bool(layout['label']), layout)
-                                  check('V1 mobile normal flow / desktop fixed '+engine+str(width),
-                                        (layout['position'] == 'static' and layout['top'] >= layout['footerBottom'])
-                                        if width <= 480 else layout['position'] == 'fixed', layout)
-                                  row['v1Layout'] = layout
-                              if engine == 'chromium' and (label == 'candidate' or width in (320,1280)):
-                                  page.evaluate('document.activeElement && document.activeElement.blur()')
-                                  page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
-                                  page.wait_for_timeout(200)
-                                  name = ('v1-fixed' if label == 'candidate' else 'base')+'-chromium-'+str(width)+'-full.jpg'
-                                  dest = V1_OUT / name
-                                  page.screenshot(path=str(dest),type='jpeg',quality=82,full_page=True,animations='disabled')
-                                  V1_SHOTS.append({'file':name,'sha256':hashlib.sha256(dest.read_bytes()).hexdigest(),'bytes':dest.stat().st_size})
-          '''
-          # Normalize indentation explicitly before inserting the additional checks.
-          extra = textwrap.indent(textwrap.dedent(extra), '                    ')
-          s = s.replace(marker, extra + marker)
-          marker = "    print('PR69_RESULT', json.dumps(REPORT, ensure_ascii=False), flush=True)"
-          assert s.count(marker) == 1
-          extra = "    REPORT['sourceMode']='Isolated CSS overlay; PR source and main are unchanged'\n    REPORT['proposedSourceBlob']=V1_BLOB\n    REPORT['screenshots']=V1_SHOTS\n    REPORT['qaRunId']=os.environ['GITHUB_RUN_ID']\n    REPORT['qaCommit']=os.environ['GITHUB_SHA']\n    REPORT['visualReviewCompleted']=False\n"
-          s = s.replace(marker, extra + marker)
-          s = s.replace('No deployment, IndexNow, messages, paid runner, cache, artifact upload or publication approval.', 'No deployment, IndexNow, messages, paid runner, cache or publication approval. Screenshot-only artifact with one-day retention.')
-          ns = {'__name__':'__main__','V1_CSS':css,'V1_BLOB':expected_blob,'V1_OUT':out,'V1_SHOTS':shots}
+          marker='def check(name, condition, detail=None):'
+          assert s.count(marker)==1
+          s=s.replace(marker,helper+marker)
+          assert s.count('page.locator(selector).first.click(force=True)')==3
+          s=s.replace('page.locator(selector).first.click(force=True)','qa_contact_click(page, selector)')
+          extra=textwrap.dedent('''\
+          if label == 'candidate':
+              layout=page.evaluate("""() => {
+                const a=document.querySelector('#ipd-whatsapp-float');
+                const f=document.querySelector('footer');
+                const r=a.getBoundingClientRect(), q=f.getBoundingClientRect();
+                const p=document.querySelector('header.hero .actions a[href*="wa.me"]');
+                return {position:getComputedStyle(a).position,top:r.top,footerBottom:q.bottom,
+                  left:r.left,right:r.right,width:r.width,height:r.height,href:a.href,
+                  label:a.getAttribute('aria-label'),primaryVisible:!!p && p.getBoundingClientRect().width>0};
+              }""")
+              check('V1 usable contact '+engine+str(width),layout['width']>=44 and layout['height']>=44 and layout['left']>=0 and layout['right']<=width and 'wa.me/34613756211' in layout['href'] and bool(layout['label']) and layout['primaryVisible'],layout)
+              check('V1 responsive position '+engine+str(width),(layout['position']=='static' and layout['top']>=layout['footerBottom']) if width<=480 else layout['position']=='fixed',layout)
+              page.locator('#ipd-whatsapp-float').focus()
+              check('V1 keyboard focus '+engine+str(width),page.evaluate('document.activeElement.id')=='ipd-whatsapp-float')
+              row['v1Layout']=layout
+          if engine=='chromium':
+              page.evaluate('document.activeElement && document.activeElement.blur()')
+              page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
+              page.wait_for_timeout(200)
+              if label=='candidate' and width in (320,375,480,1280):
+                  qa_shot(page,'candidate-'+str(width)+'-top')
+                  if width in (320,1280):
+                      qa_shot(page,'candidate-'+str(width)+'-full',full=True)
+                  page.evaluate("window.scrollTo({top:document.documentElement.scrollHeight,left:0,behavior:'instant'})")
+                  page.wait_for_timeout(200)
+                  qa_shot(page,'candidate-'+str(width)+'-bottom')
+              elif label=='base' and width==320:
+                  qa_shot(page,'base-320-full',full=True)
+          ''')
+          marker="                    REPORT['browsers'].append(row)"
+          assert s.count(marker)==1
+          s=s.replace(marker,textwrap.indent(extra,'                    ')+marker)
+          marker="    print('PR69_RESULT', json.dumps(REPORT, ensure_ascii=False), flush=True)"
+          assert s.count(marker)==1
+          s=s.replace(marker,"    REPORT['sourceMode']='Exact committed PR candidate; no source overlays'\n    REPORT['previousHead']=V1_OLD_HEAD\n    REPORT['sourceBlob']=V1_BLOB\n    REPORT['cssOnlyChangeVerified']=True\n    REPORT['screenshots']=V1_SHOTS\n    REPORT['qaRunId']=os.environ['GITHUB_RUN_ID']\n    REPORT['qaCommit']=os.environ['GITHUB_SHA']\n    REPORT['visualReviewCompleted']=False\n"+marker)
+          s=s.replace('No paid runners, caches or artifact uploads. Font files remain ephemeral.','No paid runners or caches. Screenshot-only artifact; fonts remain ephemeral.')
+          s=s.replace('No deployment, IndexNow, messages, paid runner, cache, artifact upload or publication approval.','No deployment, IndexNow, messages, paid runner, cache or publication approval. Screenshot-only artifact; one-day retention.')
+          ns={'__name__':'__main__','V1_OUT':out,'V1_SHOTS':shots,'V1_BLOB':NEW_BLOB,'V1_OLD_HEAD':OLD_HEAD}
           try:
-              exec(compile(s,'pr69_v1_overlay.py','exec'),ns)
-              assert len(shots)==6
+              exec(compile(s,'pr69_exact_v1.py','exec'),ns)
+              assert len(shots)==11, len(shots)
+              assert ns['REPORT']['completedBrowserCases']==36
           finally:
               report=ns.get('REPORT',{})
-              report['sourceMode']='Isolated CSS overlay; PR source and main are unchanged'
-              report['proposedSourceBlob']=expected_blob
+              report['sourceMode']='Exact committed PR candidate; no source overlays'
+              report['sourceBlob']=NEW_BLOB
+              report['previousHead']=OLD_HEAD
               report['screenshots']=shots
               report['releaseApproved']=False
               (out/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
               assert all(p.suffix in ('.jpg','.json') for p in out.iterdir())
-              assert sum(p.stat().st_size for p in out.iterdir()) < 8*1024*1024
+              assert sum(p.stat().st_size for p in out.iterdir())<8*1024*1024
           PY
       - name: Preserve screenshots and report only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ipd-pr69-v1-${{ github.run_id }}
+          name: ipd-pr69-v1-exact-${{ github.run_id }}
           path: |
-            ${{ runner.temp }}/ipd-pr69-v1/*.jpg
-            ${{ runner.temp }}/ipd-pr69-v1/report.json
+            ${{ runner.temp }}/ipd-pr69-v1-exact/*.jpg
+            ${{ runner.temp }}/ipd-pr69-v1-exact/report.json
           if-no-files-found: warn
           retention-days: 1
           compression-level: 0
