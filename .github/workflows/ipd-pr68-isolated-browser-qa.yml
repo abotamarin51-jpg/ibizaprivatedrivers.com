@@ -9,74 +9,137 @@ concurrency:
   group: ipd-pr68-isolated-qa
   cancel-in-progress: false
 jobs:
-  corrected-final-validation:
+  prepare-validated-release:
     if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
           show-progress: false
-      - run: git fetch --no-tags origin 5ff50800efe19d9fed9ce1ce0845df850ac42dda 2d0c75e4d0666b36b03814797be54b1807e38102
-      - name: Confirm anchored source reads from a non-repository directory
+      - name: Verify exact successful candidate then prepare unreferenced objects only
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, tempfile
+          import hashlib, importlib.util, io, json, os, re, subprocess, tarfile, tempfile
           from pathlib import Path
-          root=Path(os.environ['GITHUB_WORKSPACE']).resolve()
-          revision='5ff50800efe19d9fed9ce1ce0845df850ac42dda'
-          expected=subprocess.check_output(['git','-C',str(root),'show',revision+':sitemap.xml'])
-          with tempfile.TemporaryDirectory(prefix='ipd-pr68-cwd-') as export:
-              broken=subprocess.run(['git','show',revision+':sitemap.xml'],cwd=export,capture_output=True)
-              assert broken.returncode!=0 and b'not a git repository' in broken.stderr
-              fixed=subprocess.check_output(['git','-C',str(root),'show',revision+':sitemap.xml'],cwd=export)
-              assert fixed==expected
-              missing=subprocess.run(['git','-C',str(root),'show',revision+':ipd-qa-absent-file.xml'],cwd=export,capture_output=True)
-              assert missing.returncode!=0
-          print('CWD_REGRESSION_PASS: original failure reproduced; anchored bytes match; missing file still fails; no website changes.',flush=True)
-          PY
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-          bundler-cache: false
-      - run: gem install github-pages --version 232 --no-document --quiet > "$RUNNER_TEMP/ruby-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/ruby-deps.log"; exit 1; }
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: |
-          python -m pip install --disable-pip-version-check --no-cache-dir -q playwright==1.56.0 beautifulsoup4==4.14.2
-          python -m playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/browser-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/browser-deps.log"; exit 1; }
-      - name: Repeat full final validation with one anchored Git-read correction only
-        id: qa
-        env:
-          RUBYOPT: '-rgithub-pages'
-          JEKYLL_ENV: production
-          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
-          JEKYLL_BUILD_REVISION: 5ff50800efe19d9fed9ce1ce0845df850ac42dda
-          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          python - <<'PY'
-          import hashlib, os, re, subprocess, textwrap
-          root=os.environ['GITHUB_WORKSPACE']
-          ref='33395e12ad868acf883f6d7aecd01dcee137fb76'
-          path='.github/workflows/ipd-pr68-isolated-browser-qa.yml'
-          raw=subprocess.check_output(['git','-C',root,'show',ref+':'+path])
-          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='892bda85a7074dbf977b98723fb1e4b1d6b0eaed'
-          # Read ONLY the prior read-only job; do not execute the object-writing job.
-          first=raw.decode().split('\n  prepare-unreferenced-objects:',1)[0]
-          blocks=re.findall(r"(?ms)^ {10}python - <<'PY'\n(.*?)^ {10}PY[ \t]*$", first)
-          assert len(blocks)==1, 'Expected exactly one top-level QA Python block'
-          old=textwrap.dedent(blocks[0])
-          needle="replace_once(\",'--disable-disk-cache'\",'')"
-          assert old.count(needle)==1
-          bad="return subprocess.check_output(['git','show',ref+':'+path])"
-          good="return subprocess.check_output(['git','-C',os.environ['GITHUB_WORKSPACE'],'show',ref+':'+path])"
-          addition='replace_once('+repr(bad)+','+repr(good)+')'
-          fixed=old.replace(needle,needle+'\n'+addition)
-          assert fixed.replace('\n'+addition,'')==old
-          compile(fixed,'pr68_final_dates_anchored_read.py','exec')
-          print('QA_SCOPE: exact prior final-validation script; one source-read correction; no weakened checks; no remote object preparation, merge, deployment, IndexNow submission, cache or artifact upload.',flush=True)
-          exec(compile(fixed,'pr68_final_dates_anchored_read.py','exec'),{'__name__':'__main__'})
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from urllib.request import Request, urlopen
+          import xml.etree.ElementTree as ET
+          REPO='abotamarin51-jpg/ibizaprivatedrivers.com'
+          ROOT=Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          MAIN='5ff50800efe19d9fed9ce1ce0845df850ac42dda'
+          HEAD='2d0c75e4d0666b36b03814797be54b1807e38102'
+          BASE_TREE='78e1d1048392dbdb1cb5cfc1470b6eb3d2ed5611'
+          FINAL_TREE='84d6f89b556bc21e7b47ba88ca56b7187250e9bc'
+          DATE='2026-12-21'
+          EXPECTED={'index.html':'34fb8bebb3bbc8708a2a90e28725637bd64143ae','mercedes-v-class-ibiza/index.html':'0709a4d0d80c3c0304faf15aefdc01f2759ba0fb','sitemap.xml':'cbb13b6aad60adbcb64d6163fea6ca5d8c5ecb95','sitemap-priority.xml':'856e99a83d29e6be956ab3eac13373c8eeda266a'}
+          assert os.environ['GITHUB_REPOSITORY']==REPO and os.environ['GITHUB_RUN_ATTEMPT']=='1'
+          assert datetime.now(ZoneInfo('Europe/Madrid')).date().isoformat()==DATE
+          
+          def git(*args):
+              return subprocess.check_output(['git','-C',str(ROOT),*args])
+          def source(ref,path):
+              return git('show',ref+':'+path)
+          def blob(data):
+              return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+          def refs():
+              return dict(line.split()[::-1] for line in git('ls-remote','origin','refs/heads/*','refs/pull/*/head').decode().splitlines())
+          def api(path,data=None):
+              if data is not None:
+                  assert path in ('git/blobs','git/trees'), 'Only unreferenced objects may be written'
+              req=Request('https://api.github.com/repos/'+REPO+('/'+path if path else ''),data=None if data is None else json.dumps(data).encode(),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},method='GET' if data is None else 'POST')
+              with urlopen(req,timeout=30) as resp:
+                  assert resp.status==(200 if data is None else 201)
+                  return json.load(resp)
+          
+          before=refs()
+          assert before['refs/heads/main']==MAIN and before['refs/pull/68/head']==HEAD
+          assert api('')['private'] is False
+          qa=api('actions/runs/50730092666')
+          assert qa['status']=='completed' and qa['conclusion']=='success' and qa['head_sha']=='f153c87947e301e8870664291f77ea6f4add8230' and qa['run_attempt']==1
+          last=api('actions/workflows/294007349/runs?branch=main&status=success&per_page=1')['workflow_runs']
+          assert len(last)==1 and last[0]['head_sha']==MAIN and last[0]['workflow_id']==294007349
+          assert git('merge-tree','--write-tree',MAIN,HEAD).decode().splitlines()[0]==BASE_TREE
+          values={}
+          for path in EXPECTED:
+              raw=source(BASE_TREE,path)
+              if path=='index.html':
+                  old=b'"dateModified": "2026-12-10"'; new=b'"dateModified": "2026-12-21"'
+                  assert blob(raw)=='f3bd0acf70c91f636f3db53b2a57ab253202d548' and raw.count(old)==1 and new not in raw
+                  value=raw.replace(old,new)
+                  assert value.replace(new,old)==raw
+              elif path=='mercedes-v-class-ibiza/index.html':
+                  old=b'"dateModified":"2026-12-12"'; new=b'"dateModified":"2026-12-21"'
+                  assert blob(raw)=='5d0feb284e4edb09dcd2f0782e789046a92d5bdd' and raw.count(old)==1 and new not in raw
+                  value=raw.replace(old,new)
+                  assert value.replace(new,old)==raw
+              else:
+                  assert raw==source(MAIN,path)
+                  text=raw.decode()
+                  for url,old_date in [('https://ibizaprivatedrivers.com/','2026-12-10'),('https://ibizaprivatedrivers.com/mercedes-v-class-ibiza/','2026-12-12')]:
+                      pattern=r'(<url>\s*<loc>'+re.escape(url)+r'</loc>\s*<lastmod>)'+old_date+r'(</lastmod>)'
+                      text,count=re.subn(pattern,lambda m:m.group(1)+DATE+m.group(2),text)
+                      assert count==1
+                  value=text.encode()
+                  a=ET.fromstring(raw); b=ET.fromstring(value)
+                  ua=[e.text for e in a.findall('{*}url/{*}loc')]; ub=[e.text for e in b.findall('{*}url/{*}loc')]
+                  assert ua==ub and len(ub)==len(set(ub))==(99 if path=='sitemap.xml' else 33)
+              assert blob(value)==EXPECTED[path], 'Final bytes differ from successful browser validation: '+path
+              values[path]=value
+          
+          with tempfile.TemporaryDirectory(prefix='ipd-pr68-release-') as tmp:
+              env=os.environ.copy(); env['GIT_INDEX_FILE']=str(Path(tmp)/'index')
+              subprocess.run(['git','-C',str(ROOT),'read-tree',BASE_TREE],env=env,check=True)
+              for path,value in values.items():
+                  sha=subprocess.check_output(['git','-C',str(ROOT),'hash-object','-w','--stdin'],input=value).decode().strip()
+                  assert sha==EXPECTED[path]
+                  subprocess.run(['git','-C',str(ROOT),'update-index','--add','--cacheinfo','100644',sha,path],env=env,check=True)
+              tree=subprocess.check_output(['git','-C',str(ROOT),'write-tree'],env=env,text=True).strip()
+              assert tree==FINAL_TREE
+              assert set(git('diff','--name-only',MAIN,tree).decode().splitlines())==set(EXPECTED)
+              assert blob(source(tree,'services/private-driver-ibiza.html'))=='7fd50767ff4dc5d3b553a6db5b1dc319e96bf9a7'
+              for path in ['.github/scripts/indexnow.py','.github/scripts/test_indexnow.py','.github/workflows/indexnow.yml','robots.txt']:
+                  assert source(tree,path)==source(MAIN,path)
+              export=Path(tmp)/'candidate'; export.mkdir()
+              with tarfile.open(fileobj=io.BytesIO(git('archive',tree))) as archive:
+                  archive.extractall(export,filter='data')
+              clean_env=os.environ.copy(); clean_env.pop('GH_TOKEN',None)
+              subprocess.run(['python3','-m','unittest','discover','-s','.github/scripts','-p','test_indexnow.py','-v'],cwd=export,env=clean_env,check=True)
+              spec=importlib.util.spec_from_file_location('offline_indexnow',export/'.github/scripts/indexnow.py')
+              module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+              # Guard against any accidentally introduced real network notification.
+              def forbidden(*args,**kwargs): raise RuntimeError('Network notification forbidden in release preflight')
+              module.submit=forbidden; module.notify=forbidden; module.api=forbidden; module.get=forbidden
+              old=module.sitemap_urls(source(MAIN,'sitemap.xml'))
+              previous=Path.cwd()
+              try:
+                  os.chdir(export)
+                  current=module.check_local()
+                  selected=module.select_urls(old,current,set(EXPECTED))
+              finally:
+                  os.chdir(previous)
+              assert selected=={'https://ibizaprivatedrivers.com/','https://ibizaprivatedrivers.com/mercedes-v-class-ibiza/'}
+          
+          assert refs()==before
+          excluded={'refs/heads/main','refs/pull/68/head','refs/heads/draft/2026-12-13-ipd-organic-intent-two-page-pilot','refs/heads/qa/ipd-pr68-browser-isolated-2026-12-16'}
+          protected={k:v for k,v in before.items() if k not in excluded}
+          protected_digest=hashlib.sha256(json.dumps(protected,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+          print('FINAL_IDENTITY_PASS',json.dumps({'tree':tree,'date':DATE,'qaRun':qa['id'],'blobs':EXPECTED,'selectedIndexNow':sorted(selected),'previousPagesRun':last[0]['id'],'allRefsUnchanged':True,'protectedRefCount':len(protected),'protectedRefDigest':protected_digest,'protectedPRs':{k:v for k,v in protected.items() if k.startswith('refs/pull/')}}),flush=True)
+          # Only validated, unreferenced Git objects are written. No commit/ref/merge endpoint exists here.
+          entries=[]
+          for path,value in sorted(values.items()):
+              result=api('git/blobs',{'content':value.decode(),'encoding':'utf-8'})
+              assert result['sha']==EXPECTED[path]
+              entries.append({'path':path,'mode':'100644','type':'blob','sha':result['sha']})
+          result=api('git/trees',{'base_tree':BASE_TREE,'tree':entries})
+          assert result['sha']==FINAL_TREE and refs()==before
+          print('PREPARED_VALIDATED_TREE',json.dumps({'tree':FINAL_TREE,'main':MAIN,'head':HEAD,'date':DATE,'refsChanged':False,'commitsCreated':False,'indexNowSubmitted':False,'protectedRefDigest':protected_digest}),flush=True)
           PY
