@@ -58,7 +58,7 @@ jobs:
           JEKYLL_GITHUB_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
-          import hashlib, os, subprocess, textwrap
+          import hashlib, os, re, subprocess, textwrap
           root=os.environ['GITHUB_WORKSPACE']
           ref='33395e12ad868acf883f6d7aecd01dcee137fb76'
           path='.github/workflows/ipd-pr68-isolated-browser-qa.yml'
@@ -66,9 +66,9 @@ jobs:
           assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='892bda85a7074dbf977b98723fb1e4b1d6b0eaed'
           # Read ONLY the prior read-only job; do not execute the object-writing job.
           first=raw.decode().split('\n  prepare-unreferenced-objects:',1)[0]
-          start="          python - <<'PY'\n"; end='\n          PY\n'
-          assert first.count(start)==1 and first.count(end)==1
-          old=textwrap.dedent(first.split(start,1)[1].split(end,1)[0])
+          blocks=re.findall(r"(?ms)^ {10}python - <<'PY'\n(.*?)^ {10}PY[ \t]*$", first)
+          assert len(blocks)==1, 'Expected exactly one top-level QA Python block'
+          old=textwrap.dedent(blocks[0])
           needle="replace_once(\",'--disable-disk-cache'\",'')"
           assert old.count(needle)==1
           bad="return subprocess.check_output(['git','show',ref+':'+path])"
