@@ -9,13 +9,10 @@ concurrency:
   group: ipd-pr68-isolated-qa
   cancel-in-progress: false
 jobs:
-  final-validation:
+  corrected-final-validation:
     if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 18
-    outputs:
-      tree: ${{ steps.qa.outputs.tree }}
-      blobs: ${{ steps.qa.outputs.blobs }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,6 +20,23 @@ jobs:
           persist-credentials: false
           show-progress: false
       - run: git fetch --no-tags origin 5ff50800efe19d9fed9ce1ce0845df850ac42dda 2d0c75e4d0666b36b03814797be54b1807e38102
+      - name: Confirm anchored source reads from a non-repository directory
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, tempfile
+          from pathlib import Path
+          root=Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          revision='5ff50800efe19d9fed9ce1ce0845df850ac42dda'
+          expected=subprocess.check_output(['git','-C',str(root),'show',revision+':sitemap.xml'])
+          with tempfile.TemporaryDirectory(prefix='ipd-pr68-cwd-') as export:
+              broken=subprocess.run(['git','show',revision+':sitemap.xml'],cwd=export,capture_output=True)
+              assert broken.returncode!=0 and b'not a git repository' in broken.stderr
+              fixed=subprocess.check_output(['git','-C',str(root),'show',revision+':sitemap.xml'],cwd=export)
+              assert fixed==expected
+              missing=subprocess.run(['git','-C',str(root),'show',revision+':ipd-qa-absent-file.xml'],cwd=export,capture_output=True)
+              assert missing.returncode!=0
+          print('CWD_REGRESSION_PASS: original failure reproduced; anchored bytes match; missing file still fails; no website changes.',flush=True)
+          PY
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
@@ -34,7 +48,7 @@ jobs:
       - run: |
           python -m pip install --disable-pip-version-check --no-cache-dir -q playwright==1.56.0 beautifulsoup4==4.14.2
           python -m playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/browser-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/browser-deps.log"; exit 1; }
-      - name: Validate authorized final dates and exact two-URL offline selection
+      - name: Repeat full final validation with one anchored Git-read correction only
         id: qa
         env:
           RUBYOPT: '-rgithub-pages'
@@ -44,176 +58,25 @@ jobs:
           JEKYLL_GITHUB_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
-          import hashlib, json, os, subprocess, textwrap
-          ref='5d68d7c0a41aa654365d2f370b3a9c7fbec87e90'
+          import hashlib, os, subprocess, textwrap
+          root=os.environ['GITHUB_WORKSPACE']
+          ref='33395e12ad868acf883f6d7aecd01dcee137fb76'
           path='.github/workflows/ipd-pr68-isolated-browser-qa.yml'
-          raw=subprocess.check_output(['git','show',ref+':'+path])
-          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='ce7ae1e6dd88874d3907665ed1423ca0c2672b86'
-          text=raw.decode(); start="          python - <<'PY'\n"; end='\n          PY\n'
-          assert text.count(start)==1 and text.count(end)==1
-          code=textwrap.dedent(text.split(start,1)[1].split(end,1)[0])
-          def replace_once(old,new):
-              global code
-              assert code.count(old)==1, 'Unexpected QA template: '+old[:100]
-              code=code.replace(old,new)
-          replace_once(",'--disable-disk-cache'",'')
-          replace_once('    d=soup(s)','    d=soup(restore_dates(s))')
-          replace_once("integration=run('git','merge-tree','--write-tree',MAIN,HEAD).splitlines()[0]", "integration=dated_tree(run('git','merge-tree','--write-tree',MAIN,HEAD).splitlines()[0])")
-          replace_once("set(run('git','diff','--name-only',MAIN,integration).splitlines())==ALLOWED", "set(run('git','diff','--name-only',MAIN,integration).splitlines())==RELEASE_FILES")
-          replace_once("check('Only two integrated source files differ'", "check('Only two pages and two date-only sitemaps differ'")
-          replace_once('b==source(HEAD,name)','restore_dates(b)==source(HEAD,name)')
-          replace_once("check('Integrated source exactly PR68 '","check('Integrated source exactly PR68 except approved date '")
-          replace_once("raw==source(MAIN,name)","sitemap_dates(raw,True)==source(MAIN,name)")
-          replace_once("name+' unchanged including all dates'","name+' unchanged except two approved lastmod dates'")
-          replace_once("set(diff)==ALLOWED,diff","set(diff)==RELEASE_FILES,diff")
-          replace_once("check('Compiled differences only two pages'","check('Compiled differences only two pages and two sitemaps'")
-          helpers = r'''
-          DATE='2026-12-21'
-          RELEASE_FILES=ALLOWED|{'sitemap.xml','sitemap-priority.xml'}
-          DATE_FIELDS={
-           'index.html':(b'"dateModified": "2026-12-10"',b'"dateModified": "2026-12-21"','f3bd0acf70c91f636f3db53b2a57ab253202d548'),
-           'mercedes-v-class-ibiza/index.html':(b'"dateModified":"2026-12-12"',b'"dateModified":"2026-12-21"','5d0feb284e4edb09dcd2f0782e789046a92d5bdd')}
-          URL_DATES={ORIGIN+'/':'2026-12-10',ORIGIN+'/mercedes-v-class-ibiza/':'2026-12-12'}
-          def restore_dates(data):
-              for old,new,_ in DATE_FIELDS.values(): data=data.replace(new,old)
-              return data
-          def sitemap_dates(data,reverse=False):
-              text=data.decode('utf-8')
-              for url,old in URL_DATES.items():
-                  pattern=r'(<url>\s*<loc>'+re.escape(url)+r'</loc>\s*<lastmod>)([^<]+)(</lastmod>)'
-                  matches=list(re.finditer(pattern,text))
-                  assert len(matches)==1, 'Expected one exact sitemap entry '+url
-                  assert matches[0].group(2)==(DATE if reverse else old), 'Unexpected prior sitemap date '+url
-                  text,n=re.subn(pattern,lambda m:m.group(1)+(old if reverse else DATE)+m.group(3),text)
-                  assert n==1
-              return text.encode('utf-8')
-          def dated_tree(tree):
-              from datetime import datetime
-              from zoneinfo import ZoneInfo
-              assert datetime.now(ZoneInfo('Europe/Madrid')).date().isoformat()==DATE
-              assert tree=='78e1d1048392dbdb1cb5cfc1470b6eb3d2ed5611'
-              values={}
-              for path,(old,new,expected) in DATE_FIELDS.items():
-                  raw=source(tree,path)
-                  assert blob(raw)==expected and raw.count(old)==1 and new not in raw
-                  value=raw.replace(old,new)
-                  assert restore_dates(value)==raw
-                  values[path]=value
-              for path in ['sitemap.xml','sitemap-priority.xml']:
-                  raw=source(tree,path)
-                  values[path]=sitemap_dates(raw)
-                  assert sitemap_dates(values[path],True)==raw
-              env=os.environ.copy(); env['GIT_INDEX_FILE']=str(WORK/'release-index')
-              subprocess.run(['git','read-tree',tree],env=env,check=True)
-              blobs={}
-              for path,value in values.items():
-                  sha=subprocess.check_output(['git','hash-object','-w','--stdin'],input=value).decode().strip()
-                  assert sha==blob(value)
-                  subprocess.run(['git','update-index','--add','--cacheinfo','100644',sha,path],env=env,check=True)
-                  blobs[path]=sha
-              result=subprocess.check_output(['git','write-tree'],env=env,text=True).strip()
-              REPORT['dateOnlyBlobs']=blobs
-              REPORT['publicationDate']=DATE
-              REPORT['originalIntegrationTree']=tree
-              return result
-          '''
-          replace_once("\ntry:\n    before=refs()", helpers+"\ntry:\n    before=refs()")
-          ns={'__name__':'__main__'}
-          exec(compile(code,'pr68_final_dates_qa.py','exec'),ns)
-          assert ns['REPORT']['status']=='PASS' and ns['REPORT']['failed']==0 and len(ns['REPORT']['cases'])==48
-          root=ns['WORK']/'candidate'
-          subprocess.run(['python','-m','unittest','discover','-s','.github/scripts','-p','test_indexnow.py','-v'],cwd=root,check=True)
-          import importlib.util
-          spec=importlib.util.spec_from_file_location('release_indexnow',root/'.github/scripts/indexnow.py')
-          module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-          os.chdir(root)
-          current=module.check_local()
-          old=module.sitemap_urls(ns['source'](ns['MAIN'],'sitemap.xml'))
-          selected=module.select_urls(old,current,ns['RELEASE_FILES'])
-          expected={'https://ibizaprivatedrivers.com/','https://ibizaprivatedrivers.com/mercedes-v-class-ibiza/'}
-          assert selected==expected
-          os.chdir(os.environ['GITHUB_WORKSPACE'])
-          assert ns['refs']()==ns['before']
-          result={'status':'PASS','tree':ns['REPORT']['integrationTree'],'originalTree':ns['REPORT']['originalIntegrationTree'],'blobs':ns['REPORT']['dateOnlyBlobs'],'date':ns['DATE'],'assertions':ns['REPORT']['passed'],'failures':0,'browserCases':48,'selectedIndexNow':sorted(selected),'indexNowSubmitted':False,'allRefsUnchanged':True}
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
-              f.write('tree='+result['tree']+'\n')
-              f.write('blobs='+json.dumps(result['blobs'],separators=(',',':'))+'\n')
-          print('FINAL_RELEASE_QA',json.dumps(result,sort_keys=True),flush=True)
-          PY
-  prepare-unreferenced-objects:
-    needs: final-validation
-    if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false && github.run_attempt == 1
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          show-progress: false
-      - run: git fetch --no-tags origin 5ff50800efe19d9fed9ce1ce0845df850ac42dda 2d0c75e4d0666b36b03814797be54b1807e38102
-      - name: Prepare only tested blobs and tree without committing or moving any ref
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_TREE: ${{ needs.final-validation.outputs.tree }}
-          EXPECTED_BLOBS: ${{ needs.final-validation.outputs.blobs }}
-        run: |
-          python3 - <<'PY'
-          import hashlib,json,os,re,subprocess
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
-          from urllib.request import Request,urlopen
-          REPO='abotamarin51-jpg/ibizaprivatedrivers.com'
-          MAIN='5ff50800efe19d9fed9ce1ce0845df850ac42dda'
-          HEAD='2d0c75e4d0666b36b03814797be54b1807e38102'
-          BASE='78e1d1048392dbdb1cb5cfc1470b6eb3d2ed5611'
-          DATE='2026-12-21'
-          assert datetime.now(ZoneInfo('Europe/Madrid')).date().isoformat()==DATE
-          assert os.environ['GITHUB_REPOSITORY']==REPO
-          assert os.environ['GITHUB_RUN_ATTEMPT']=='1'
-          def refs():
-              out=subprocess.check_output(['git','ls-remote','origin','refs/heads/*','refs/pull/*/head'],text=True)
-              return dict(x.split()[::-1] for x in out.splitlines())
-          before=refs()
-          assert before['refs/heads/main']==MAIN and before['refs/pull/68/head']==HEAD
-          assert subprocess.check_output(['git','merge-tree','--write-tree',MAIN,HEAD],text=True).splitlines()[0]==BASE
-          expected=json.loads(os.environ['EXPECTED_BLOBS']); tree=os.environ['EXPECTED_TREE']
-          assert set(expected)=={'index.html','mercedes-v-class-ibiza/index.html','sitemap.xml','sitemap-priority.xml'}
-          assert re.fullmatch('[0-9a-f]{40}',tree)
-          def api(path,data):
-              assert path in ('git/blobs','git/trees')
-              req=Request('https://api.github.com/repos/'+REPO+'/'+path,data=json.dumps(data).encode(),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},method='POST')
-              with urlopen(req,timeout=30) as resp:
-                  assert resp.status==201
-                  return json.load(resp)
-          values={}
-          for path in sorted(expected):
-              raw=subprocess.check_output(['git','show',BASE+':'+path])
-              text=raw.decode()
-              if path=='index.html':
-                  old='"dateModified": "2026-12-10"'; new='"dateModified": "2026-12-21"'
-                  assert text.count(old)==1; text=text.replace(old,new)
-              elif path=='mercedes-v-class-ibiza/index.html':
-                  old='"dateModified":"2026-12-12"'; new='"dateModified":"2026-12-21"'
-                  assert text.count(old)==1; text=text.replace(old,new)
-              else:
-                  for url,old in [('https://ibizaprivatedrivers.com/','2026-12-10'),('https://ibizaprivatedrivers.com/mercedes-v-class-ibiza/','2026-12-12')]:
-                      pat=r'(<url>\s*<loc>'+re.escape(url)+r'</loc>\s*<lastmod>)'+old+r'(</lastmod>)'
-                      text,n=re.subn(pat,lambda m:m.group(1)+DATE+m.group(2),text)
-                      assert n==1
-              data=text.encode(); sha=hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
-              assert sha==expected[path], 'Prepared contents differ from tested contents'
-              values[path]=text
-          assert refs()==before
-          entries=[]
-          for path,text in sorted(values.items()):
-              response=api('git/blobs',{'content':text,'encoding':'utf-8'})
-              assert response['sha']==expected[path]
-              entries.append({'path':path,'mode':'100644','type':'blob','sha':response['sha']})
-          response=api('git/trees',{'base_tree':BASE,'tree':entries})
-          assert response['sha']==tree
-          assert refs()==before
-          print('PREPARED_VALIDATED_TREE',json.dumps({'tree':tree,'blobs':expected,'main':MAIN,'head':HEAD,'date':DATE,'refsChanged':False,'commitsCreated':False,'deployments':0,'manualIndexNow':0,'artifactsUploaded':False}),flush=True)
+          raw=subprocess.check_output(['git','-C',root,'show',ref+':'+path])
+          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='892bda85a7074dbf977b98723fb1e4b1d6b0eaed'
+          # Read ONLY the prior read-only job; do not execute the object-writing job.
+          first=raw.decode().split('\n  prepare-unreferenced-objects:',1)[0]
+          start="          python - <<'PY'\n"; end='\n          PY\n'
+          assert first.count(start)==1 and first.count(end)==1
+          old=textwrap.dedent(first.split(start,1)[1].split(end,1)[0])
+          needle="replace_once(\",'--disable-disk-cache'\",'')"
+          assert old.count(needle)==1
+          bad="return subprocess.check_output(['git','show',ref+':'+path])"
+          good="return subprocess.check_output(['git','-C',os.environ['GITHUB_WORKSPACE'],'show',ref+':'+path])"
+          addition='replace_once('+repr(bad)+','+repr(good)+')'
+          fixed=old.replace(needle,needle+'\n'+addition)
+          assert fixed.replace('\n'+addition,'')==old
+          compile(fixed,'pr68_final_dates_anchored_read.py','exec')
+          print('QA_SCOPE: exact prior final-validation script; one source-read correction; no weakened checks; no remote object preparation, merge, deployment, IndexNow submission, cache or artifact upload.',flush=True)
+          exec(compile(fixed,'pr68_final_dates_anchored_read.py','exec'),{'__name__':'__main__'})
           PY
