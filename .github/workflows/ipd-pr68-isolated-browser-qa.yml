@@ -9,127 +9,237 @@ concurrency:
   group: ipd-pr68-isolated-qa
   cancel-in-progress: false
 jobs:
-  browser-qa:
+  integrated-readonly:
+    if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install free browser runners
+          show-progress: false
+      - name: Fetch exact production and PR commits read-only
+        run: git fetch --no-tags origin 5ff50800efe19d9fed9ce1ce0845df850ac42dda 2d0c75e4d0666b36b03814797be54b1807e38102
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: false
+      - name: Install Pages build dependencies without cache
+        run: gem install github-pages --version 232 --no-document --quiet > "$RUNNER_TEMP/ruby-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/ruby-deps.log"; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated browsers without cache
         run: |
-          python3 -m pip install --disable-pip-version-check playwright==1.56.0
-          python3 -m playwright install --with-deps chromium webkit
-      - name: Isolated browser and baseline checks
+          python -m pip install --disable-pip-version-check --no-cache-dir -q playwright==1.56.0 beautifulsoup4==4.14.2
+          python -m playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/browser-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/browser-deps.log"; exit 1; }
+      - name: Validate PR68 integrated with PR69 production without publishing
+        env:
+          RUBYOPT: '-rgithub-pages'
+          JEKYLL_ENV: production
+          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+          JEKYLL_BUILD_REVISION: 5ff50800efe19d9fed9ce1ce0845df850ac42dda
+          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python3 - <<'PY'
-          import json, re, threading, subprocess
-          from pathlib import Path
+          python - <<'PY'
+          import hashlib, io, json, mimetypes, os, re, subprocess, tarfile
           from collections import Counter
-          from functools import partial
-          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          from pathlib import Path
+          from urllib.parse import urlparse, unquote
+          from urllib.request import Request, urlopen
+          import xml.etree.ElementTree as ET
+          from bs4 import BeautifulSoup
           from playwright.sync_api import sync_playwright
-          BASE="c5176984238515e520930247ea6e03531cd87173"
-          PR68="2d0c75e4d0666b36b03814797be54b1807e38102"
-          ROOT=Path.cwd(); OUT=Path("/tmp/ipd-pr68-qa"); OUT.mkdir(exist_ok=True,parents=True)
-          ORIGIN="http://127.0.0.1:18768"
-          findings=[]
-          def check(name,good,details=""):
-              findings.append({"check":name,"passed":bool(good),"details":str(details)[:400]})
-              print(("PASS " if good else "FAIL ")+name+" "+str(details),flush=True)
-          def original(ref,path):
-              return subprocess.check_output(["git","show",ref+":"+path],text=True)
-          files={"index.html","mercedes-v-class-ibiza/index.html"}
-          changed=set(subprocess.check_output(["git","diff","--name-only",BASE,PR68],text=True).splitlines())
-          check("PR68 exactly two changed HTML files",changed==files,str(sorted(changed)))
-          for path,n in [("sitemap.xml",99),("sitemap-priority.xml",33),("robots.txt",0)]:
-              a,b=original(BASE,path),original(PR68,path)
-              check("identical "+path,a==b and a.count("<loc>")==n)
-          patterns=[r"<title[^>]*>[\s\S]*?</title>",r"<h1(?:\s[^>]*)?>[\s\S]*?</h1>",r"<link[^>]+(?:canonical|hreflang)[^>]*>",r"<meta\b[^>]*>",r"<script\b[\s\S]*?</script>",r"<style\b[\s\S]*?</style>"]
-          for path in files:
-              a,b=original(BASE,path),original(PR68,path)
-              for pattern in patterns:
-                  check(path+" protected "+pattern[:16],re.findall(pattern,a,re.I)==re.findall(pattern,b,re.I))
-              for block in re.findall(r'<script[^>]+type="application/ld\+json"[^>]*>([\s\S]*?)</script>',b,re.I):
-                  try: json.loads(block); check(path+" JSON-LD parse",True)
-                  except Exception as exc: check(path+" JSON-LD parse",False,str(exc))
-              x=lambda s:Counter(re.findall(r'(?:mailto:|tel:|https://wa\.me/)[^" \s<>]+',s))
-              check(path+" unchanged contact targets",x(a)==x(b))
-          class Quiet(SimpleHTTPRequestHandler):
-              def log_message(self,*args):pass
-          server=ThreadingHTTPServer(("127.0.0.1",18768),partial(Quiet,directory=str(ROOT)))
-          threading.Thread(target=server.serve_forever,daemon=True).start()
+          MAIN='5ff50800efe19d9fed9ce1ce0845df850ac42dda'
+          HEAD='2d0c75e4d0666b36b03814797be54b1807e38102'
+          OLD='c5176984238515e520930247ea6e03531cd87173'
+          ALLOWED={'index.html','mercedes-v-class-ibiza/index.html'}
+          ORIGIN='https://ibizaprivatedrivers.com'
+          WORK=Path(os.environ['RUNNER_TEMP'])/'ipd-pr68-integrated'
+          OUT=WORK/'evidence'; OUT.mkdir(parents=True,exist_ok=True)
+          REPORT={'main':MAIN,'head':HEAD,'checks':[],'cases':[],'screenshots':[],
+                  'externalBrowserRequestsForwarded':0,'releaseApproved':False,
+                  'limitations':['Linux engines, not physical devices','No GA4 ingestion or ranking measurement','Visual review must be recorded separately']}
+          def run(*args): return subprocess.check_output(args,text=True).strip()
+          def source(ref,path): return subprocess.check_output(['git','show',ref+':'+path])
+          def check(name,good,detail=None):
+              row={'name':name,'pass':bool(good)}
+              if detail is not None: row['detail']=detail
+              REPORT['checks'].append(row)
+              if not good: raise AssertionError(name+': '+str(detail))
+          def refs():
+              return dict(x.split()[::-1] for x in run('git','ls-remote','origin','refs/heads/*','refs/pull/*/head').splitlines())
+          def blob(data): return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+          def soup(data): return BeautifulSoup(data,'html.parser')
+          def protected(s):
+              d=soup(s)
+              return {sel:[str(x) for x in d.select(sel)] for sel in ['title','meta','link','h1','script','style','img']}
+          def files_at(folder): return {str(p.relative_to(folder)):hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.rglob('*') if p.is_file()}
+          def extract(ref,folder):
+              folder.mkdir()
+              raw=subprocess.check_output(['git','archive',ref])
+              with tarfile.open(fileobj=io.BytesIO(raw)) as archive: archive.extractall(folder,filter='data')
+          def file_for(root,path):
+              p=root/unquote(urlparse(path).path).lstrip('/')
+              if p.is_dir(): p=p/'index.html'
+              if not p.exists() and not p.suffix: p=p.with_suffix('.html')
+              return p
           try:
-              with sync_playwright() as p:
-                  for engine,width,height,label in [("chromium",390,844,"android"),("webkit",375,812,"iphone"),("chromium",1440,900,"desktop")]:
-                      browser=None
+              before=refs()
+              check('Exact published main',before.get('refs/heads/main')==MAIN)
+              check('Exact unchanged PR68',before.get('refs/pull/68/head')==HEAD)
+              check('Expected common base',run('git','merge-base',MAIN,HEAD)==OLD)
+              integration=run('git','merge-tree','--write-tree',MAIN,HEAD).splitlines()[0]
+              REPORT['integrationTree']=integration
+              check('Only two integrated source files differ',set(run('git','diff','--name-only',MAIN,integration).splitlines())==ALLOWED)
+              check('No changes outside two-page pilot',set(run('git','diff','--name-only',OLD,HEAD).splitlines())==ALLOWED)
+              for name in ALLOWED:
+                  a,b=source(MAIN,name),source(integration,name)
+                  check('Integrated source exactly PR68 '+name,b==source(HEAD,name))
+                  check('Protected SEO scripts images styles '+name,protected(a)==protected(b))
+                  da,db=soup(a),soup(b)
+                  get_contacts=lambda d: Counter(x['href'] for x in d.select('a[href]') if x['href'].startswith(('tel:','mailto:','https://wa.me/')))
+                  check('Contact targets unchanged '+name,get_contacts(da)==get_contacts(db))
+                  aa=Counter(x['href'] for x in da.select('a[href]')); bb=Counter(x['href'] for x in db.select('a[href]'))
+                  check('No links removed '+name,not (aa-bb))
+                  expected=Counter({'/ibiza-transfers/':1,'/chauffeur-service/':1}) if name=='index.html' else Counter()
+                  check('Only intended links added '+name,bb-aa==expected)
+                  check('No new forms or inputs '+name,[str(x) for x in da.select('form,input,textarea')]==[str(x) for x in db.select('form,input,textarea')])
+              check('PR69 source preserved',blob(source(integration,'services/private-driver-ibiza.html'))=='7fd50767ff4dc5d3b553a6db5b1dc319e96bf9a7')
+              for name,num in [('sitemap.xml',99),('sitemap-priority.xml',33)]:
+                  raw=source(integration,name)
+                  check(name+' unchanged including all dates',raw==source(MAIN,name))
+                  urls=[x.text for x in ET.fromstring(raw).findall('{*}url/{*}loc')]
+                  check(name+' unique URL count',len(urls)==len(set(urls))==num)
+              for label,ref in [('base',MAIN),('candidate',integration)]:
+                  root=WORK/label; dest=WORK/(label+'-site'); extract(ref,root)
+                  result=subprocess.run(['jekyll','build','--source',str(root),'--destination',str(dest),'--disable-disk-cache'],text=True,capture_output=True)
+                  print('BUILD',label,result.stdout[-2000:],result.stderr[-2000:],flush=True)
+                  check(label+' complete Jekyll build',result.returncode==0)
+              base=WORK/'base-site'; candidate=WORK/'candidate-site'
+              fb,fc=files_at(base),files_at(candidate)
+              check('Compiled file inventory unchanged',set(fb)==set(fc))
+              diff=sorted(x for x in fb if fb[x]!=fc[x])
+              check('Compiled differences only two pages',set(diff)==ALLOWED,diff)
+              REPORT['compiledFiles']=len(fc)
+              for name,num in [('sitemap.xml',99),('sitemap-priority.xml',33)]:
+                  urls=[x.text for x in ET.fromstring((candidate/name).read_bytes()).findall('{*}url/{*}loc')]
+                  for url in urls:
+                      a,b=file_for(base,url),file_for(candidate,url)
+                      check('Compiled sitemap target '+url,b.is_file())
+                      check('Protected head and H1 '+url,protected(a.read_bytes())==protected(b.read_bytes()))
+              print('STATIC_INTEGRATION_PASS',json.dumps({'integrationTree':integration,'checks':len(REPORT['checks']),'urls':99,'priority':33}),flush=True)
+              font_resources={}
+              css_urls=set()
+              for target in ALLOWED:
+                  for link in soup((candidate/target).read_bytes()).select('link[rel=stylesheet][href]'):
+                      if urlparse(link['href']).hostname=='fonts.googleapis.com': css_urls.add(link['href'])
+              for url in sorted(css_urls):
+                  req=Request(url,headers={'User-Agent':'Mozilla/5.0 Chrome/141.0.0.0 Safari/537.36'})
+                  with urlopen(req,timeout=30) as resp:
+                      check('Font stylesheet allowed destination',urlparse(resp.url).hostname=='fonts.googleapis.com')
+                      data=resp.read(1000001); check('Font CSS size bounded',len(data)<1000001)
+                      font_resources[url]=(data,'text/css')
+                  for font_url in re.findall(r'url\([\"\']?(https://[^)\"\']+)',data.decode()):
+                      check('Font binary allowlist',urlparse(font_url).hostname=='fonts.gstatic.com')
+                      if font_url in font_resources: continue
+                      with urlopen(Request(font_url,headers={'User-Agent':'IPD-ReadOnly-QA'}),timeout=30) as resp:
+                          check('Font binary destination',urlparse(resp.url).hostname=='fonts.gstatic.com')
+                          font=resp.read(3000001); check('Font size bounded',len(font)<3000001)
+                          font_resources[font_url]=(font,resp.headers.get('Content-Type','font/woff2'))
+              REPORT['stagedFontResources']=len(font_resources)
+              with sync_playwright() as pw:
+                  for engine in ['chromium','firefox','webkit']:
+                      browser=getattr(pw,engine).launch()
                       try:
-                          browser=getattr(p,engine).launch(headless=True)
-                          context=browser.new_context(viewport={"width":width,"height":height},service_workers="block")
-                          blocked=[]
-                          def guard(route):
-                              if route.request.url.startswith(ORIGIN+"/"):route.continue_()
-                              else:
-                                  blocked.append(route.request.url.split("?")[0])
-                                  route.abort()
-                          context.route("**/*",guard)
-                          page=context.new_page()
-                          pageerrors=[]
-                          page.on("pageerror",lambda e:pageerrors.append(str(e)))
-                          for path,marker in [("/","For one confirmed route, consider a"),("/mercedes-v-class-ibiza/","not a self-drive vehicle rental")]:
-                              response=page.goto(ORIGIN+path,wait_until="domcontentloaded",timeout=30000)
-                              page.wait_for_timeout(600)
-                              check(label+" "+path+" response",response.status==200,response.status)
-                              check(label+" "+path+" new copy",page.get_by_text(marker,exact=False).count()>0)
-                              dimensions=page.evaluate("({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth})")
-                              check(label+" "+path+" responsive width",dimensions["scroll"]<=dimensions["client"]+3,dimensions)
-                              check(label+" "+path+" WhatsApp target available",page.locator('a[href^="https://wa.me/34613756211"]').count()>=1)
-                              page.screenshot(path=str(OUT/(label+("-home.png" if path=="/" else "-vclass.png"))),full_page=True,animations="disabled")
-                              if path=="/":
-                                  check(label+" added transfer link",page.locator('p.section-intro a[href="/ibiza-transfers/"]').count()>0)
-                                  check(label+" added chauffeur link",page.locator('p.section-intro a[href="/chauffeur-service/"]').count()>0)
-                                  if width<769:
-                                      btn=page.locator("#navToggle")
-                                      check(label+" hamburger present",btn.count()==1)
-                                      if page.locator('#ipd-consent button[data-consent="denied"]').count():
-                                          page.locator('#ipd-consent button[data-consent="denied"]').click()
-                                      btn.click()
-                                      check(label+" hamburger open",btn.get_attribute("aria-expanded")=="true")
-                                      btn.click()
-                                      check(label+" hamburger close",btn.get_attribute("aria-expanded")=="false")
-                          check(label+" no unhandled JavaScript errors",not pageerrors,str(pageerrors[:3]))
-                          check(label+" external requests always blocked",all(not u.startswith(ORIGIN) for u in blocked),str(sorted(set(blocked))[:4]))
-                          context.close()
-                          if engine=="chromium" and label=="desktop":
-                              for choice in ["granted","denied"]:
-                                  c=browser.new_context(service_workers="block")
-                                  c.route("**/*",lambda route:route.continue_() if route.request.url.startswith(ORIGIN+"/") else route.abort())
-                                  pg=c.new_page();pg.goto(ORIGIN+"/",wait_until="domcontentloaded")
-                                  check(choice+" consent banner",pg.locator("#ipd-consent").count()==1)
-                                  pg.locator('#ipd-consent button[data-consent="'+choice+'"]').click()
-                                  check(choice+" choice recorded locally",pg.evaluate("localStorage.getItem('ipd_google_consent_v1')")==choice)
-                                  if choice=="granted":
-                                      pg.evaluate("""() => {let a=document.createElement('a');a.textContent='Reset test';a.href='#reset';a.dataset.resetConsent='';a.id='ipd-qa-reset';document.body.appendChild(a)}""")
-                                      pg.locator("#ipd-qa-reset").click()
-                                      check("withdraw consent clears choice",pg.evaluate("localStorage.getItem('ipd_google_consent_v1')") is None)
-                                      check("withdraw consent reopens banner",pg.locator("#ipd-consent").count()==1)
-                                  c.close()
-                      except Exception as exc:
-                          check(label+" execution",False,repr(exc))
-                      finally:
-                          if browser:browser.close()
-          finally:server.shutdown()
-          report={"status":"PASS" if all(x["passed"] for x in findings) else "FAIL","source":PR68,"production_base":BASE,"network":"only loopback requests permitted; contact links never clicked","checks":len(findings),"failures":[x for x in findings if not x["passed"]],"results":findings}
-          (OUT/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")
-          print("IPD_PR68_FINAL_REPORT",json.dumps({k:v for k,v in report.items() if k!="results"},ensure_ascii=False),flush=True)
-          if report["status"]!="PASS":raise SystemExit(1)
+                          for width in [320,375,480,1280]:
+                              for label,root in [('base',base),('candidate',candidate)]:
+                                  for target in ['index.html','mercedes-v-class-ibiza/index.html']:
+                                      context=browser.new_context(viewport={'width':width,'height':900},service_workers='block')
+                                      missing=[]; blocked=[]; errors=[]
+                                      def guard(route):
+                                          u=route.request.url
+                                          if u in font_resources and route.request.method=='GET':
+                                              data,mime=font_resources[u]; route.fulfill(status=200,body=data,content_type=mime); return
+                                          if u.startswith(ORIGIN+'/') and route.request.method=='GET':
+                                              f=file_for(root,u)
+                                              if f.is_file() and f.resolve().is_relative_to(root.resolve()):
+                                                  route.fulfill(status=200,body=f.read_bytes(),content_type=mimetypes.guess_type(str(f))[0] or 'application/octet-stream'); return
+                                              missing.append(u)
+                                          else: blocked.append({'url':u.split('?')[0],'method':route.request.method})
+                                          route.abort()
+                                      context.route('**/*',guard)
+                                      pg=context.new_page(); pg.on('pageerror',lambda e: errors.append(str(e)))
+                                      url=ORIGIN+('/' if target=='index.html' else '/mercedes-v-class-ibiza/')
+                                      name=f'{label}/{engine}/{width}/{target}'
+                                      response=pg.goto(url,wait_until='load',timeout=30000)
+                                      pg.evaluate('document.fonts.ready'); pg.wait_for_timeout(100)
+                                      check('HTTP200 '+name,response.status==200)
+                                      check('No Google tag before consent '+name,pg.locator('script[src*="googletagmanager.com/gtag/js"]').count()==0)
+                                      deny=pg.locator('#ipd-consent button[data-consent="denied"]')
+                                      check('Consent choices available '+name,deny.count()==1)
+                                      deny.click()
+                                      check('Consent denial saved '+name,pg.evaluate("localStorage.getItem('ipd_google_consent_v1')")=='denied')
+                                      check('No tag after denial '+name,pg.locator('script[src*="googletagmanager.com/gtag/js"]').count()==0)
+                                      if target=='index.html' and width<769:
+                                          toggle=pg.locator('#navToggle')
+                                          toggle.click(); check('Mobile navigation opens '+name,toggle.get_attribute('aria-expanded')=='true')
+                                          toggle.click(); check('Mobile navigation closes '+name,toggle.get_attribute('aria-expanded')=='false')
+                                      if target!='index.html':
+                                          for idx in range(pg.locator('details > summary').count()):
+                                              summ=pg.locator('details > summary').nth(idx)
+                                              summ.focus(); pg.keyboard.press('Enter')
+                                              check('FAQ keyboard opens '+name+'/'+str(idx),summ.evaluate('(e)=>e.parentElement.open'))
+                                              pg.keyboard.press('Enter')
+                                              check('FAQ keyboard closes '+name+'/'+str(idx),not summ.evaluate('(e)=>e.parentElement.open'))
+                                      if label=='candidate':
+                                          if target=='index.html':
+                                              changed=pg.locator('p.section-intro').filter(has_text='For one confirmed route, consider a')
+                                              check('New routing paragraph '+name,changed.count()==1)
+                                              for href in ['/ibiza-transfers/','/chauffeur-service/','/multi-day-chauffeur-ibiza/']:
+                                                  check('Correct routing link '+name+href,changed.locator('a[href="'+href+'"]').count()==1 and file_for(candidate,href).is_file())
+                                          else:
+                                              changed=pg.locator('main .prose p').filter(has_text='not a self-drive vehicle rental')
+                                              check('Chauffeur clarification '+name,changed.count()==1)
+                                      dim=pg.evaluate('({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth})')
+                                      check('No horizontal overflow '+name,dim['scroll']<=dim['client'],dim)
+                                      check('Contact present '+name,pg.locator('a[href^="https://wa.me/34613756211"]').count()>=1)
+                                      fonts=pg.evaluate("Array.from(document.fonts).map(f=>({family:f.family,status:f.status}))")
+                                      check('Original fonts loaded '+name,any('Manrope' in f['family'] and f['status']=='loaded' for f in fonts),fonts)
+                                      check('Stylesheets loaded '+name,pg.evaluate("Array.from(document.querySelectorAll('link[rel=stylesheet]')).every(l=>!!l.sheet)"))
+                                      if label=='candidate' and engine=='chromium' and width in [320,1280]:
+                                          path=OUT/(('home' if target=='index.html' else 'vclass')+'-'+str(width)+'-change.jpg')
+                                          changed.scroll_into_view_if_needed(); pg.wait_for_timeout(100)
+                                          changed.screenshot(path=str(path),type='jpeg',quality=78,animations='disabled')
+                                          REPORT['screenshots'].append({'file':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
+                                      check('No absent resources '+name,not missing,missing)
+                                      check('No page JS exceptions '+name,not errors,errors)
+                                      REPORT['cases'].append({'variant':label,'engine':engine,'width':width,'page':target,'overflow':dim['scroll']-dim['client'],'blocked':blocked,'errors':errors})
+                                      context.close()
+                      finally: browser.close()
+              check('48 browser cases completed',len(REPORT['cases'])==48)
+              check('All remote refs preserved',refs()==before)
+              REPORT['allRefsUnchanged']=True
+              REPORT['status']='PASS'
+          finally:
+              REPORT['passed']=sum(x['pass'] for x in REPORT['checks'])
+              REPORT['failed']=sum(not x['pass'] for x in REPORT['checks'])
+              REPORT.setdefault('status','INCOMPLETE_OR_FAILED')
+              (OUT/'report.json').write_text(json.dumps(REPORT,ensure_ascii=False,indent=2))
+              assert all(p.suffix in ['.jpg','.json'] for p in OUT.iterdir())
+              assert sum(p.stat().st_size for p in OUT.iterdir())<1000000
+              print('PR68_INTEGRATED_RESULT',json.dumps({k:v for k,v in REPORT.items() if k not in ['checks','cases']},ensure_ascii=False),flush=True)
           PY
-      - name: Preserve local QA report and screenshots
+      - name: Preserve bounded screenshot and report evidence only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ipd-pr68-isolated-browser-evidence
-          path: /tmp/ipd-pr68-qa
+          name: ipd-pr68-integrated-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/ipd-pr68-integrated/evidence/*.jpg
+            ${{ runner.temp }}/ipd-pr68-integrated/evidence/report.json
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
+          compression-level: 0
+          include-hidden-files: false
