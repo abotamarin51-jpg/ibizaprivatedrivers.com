@@ -1,0 +1,200 @@
+name: IPD PR70 isolated hotel handover QA
+on:
+  push:
+    branches:
+      - qa/ipd-pr70-hotel-handover-20261230
+    paths:
+      - .github/workflows/ipd-pr70-isolated-hotel-qa.yml
+permissions:
+  contents: read
+concurrency:
+  group: ipd-pr70-isolated-hotel-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          show-progress: false
+      - name: Fetch exact base and draft commits (read only)
+        run: git fetch --no-tags origin c79cc72a3bcacad019424613f9b52fbe8f3cc674 0b7cbb9ef49eca4713af87e233d056d633f9c8b4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: false
+      - name: Install free Pages build dependencies without cache
+        run: gem install github-pages --version 232 --no-document --quiet > "$RUNNER_TEMP/ruby-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/ruby-deps.log"; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install local test browsers without artifact or cache uploads
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir -q playwright==1.56.0 beautifulsoup4==4.14.2
+          python -m playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/browser-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/browser-deps.log"; exit 1; }
+      - name: Build, compare, and test exact PR70 and public canonical URLs
+        env:
+          RUBYOPT: '-rgithub-pages'
+          JEKYLL_ENV: production
+          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+          JEKYLL_BUILD_REVISION: c79cc72a3bcacad019424613f9b52fbe8f3cc674
+          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import hashlib, io, json, mimetypes, os, re, subprocess, tarfile
+          from collections import Counter
+          from pathlib import Path
+          from urllib.parse import urlparse, unquote
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+          import xml.etree.ElementTree as ET
+          from bs4 import BeautifulSoup
+          from playwright.sync_api import sync_playwright
+          BASE='c79cc72a3bcacad019424613f9b52fbe8f3cc674'
+          HEAD='0b7cbb9ef49eca4713af87e233d056d633f9c8b4'
+          TARGET='luxury-hotel-transfers-ibiza/index.html'
+          ORIGIN='https://ibizaprivatedrivers.com'
+          NEW_LINK='/travel-advisors-concierge-ibiza/'
+          NEW_HEADING='Hotel Concierge and Travel Advisor Handover'
+          WORK=Path(os.environ['RUNNER_TEMP'])/'ipd-pr70-qa'
+          WORK.mkdir()
+          checks=0
+          cases=[]
+          def check(name,good,detail=None):
+              global checks
+              checks+=1
+              if not good: raise AssertionError(name+': '+str(detail))
+          def git(*args):
+              return subprocess.check_output(['git',*args])
+          def refs():
+              return dict(x.split()[::-1] for x in git('ls-remote','origin','refs/heads/main','refs/pull/70/head').decode().splitlines())
+          def source(ref,path): return git('show',ref+':'+path)
+          def soup(b): return BeautifulSoup(b,'html.parser')
+          def protected(b):
+              d=soup(b)
+              return {sel:[str(x) for x in d.select(sel)] for sel in ['title','meta','link','h1','script','style','img','form','input','textarea']}
+          def contact_links(d):
+              return Counter(a['href'] for a in d.select('a[href]') if a['href'].startswith(('tel:','mailto:','https://wa.me/')))
+          def files(root):
+              return {str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
+          def locs(raw):
+              return [e.text for e in ET.fromstring(raw).findall('{*}url/{*}loc')]
+          def file_for(root,url):
+              p=root/unquote(urlparse(url).path).lstrip('/')
+              if p.is_dir(): p=p/'index.html'
+              if not p.exists() and not p.suffix: p=p.with_suffix('.html')
+              return p
+          def blob(b): return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+          before=refs()
+          check('Exact refs',before=={'refs/heads/main':BASE,'refs/pull/70/head':HEAD},before)
+          check('Only intended source file',git('diff','--name-only',BASE,HEAD).decode().splitlines()==[TARGET])
+          a,b=source(BASE,TARGET),source(HEAD,TARGET)
+          check('Exact source blob',blob(a)=='088a9a0c445d60a346cf67ddee1cd77357d0659f' and blob(b)=='4d336158e1be1fa3f6cf422ac34d541cfd0d5617')
+          block=re.search(rb'<section><h2>Hotel Concierge and Travel Advisor Handover</h2>[\s\S]*?</section>\n\n    ',b)
+          check('Exact reversible insertion',block is not None and b.replace(block.group(),b'',1)==a)
+          check('Protected source metadata and scripts',protected(a)==protected(b))
+          da,db=soup(a),soup(b)
+          check('Contact hrefs unchanged',contact_links(da)==contact_links(db))
+          al,bl=(Counter(x['href'] for x in d.select('a[href]')) for d in (da,db))
+          check('Only one intended link added',not al-bl and bl-al==Counter({NEW_LINK:1}))
+          inventories={}
+          for name,count in [('sitemap.xml',99),('sitemap-priority.xml',33)]:
+              raw=source(HEAD,name)
+              check('Sitemap bytes unchanged '+name,raw==source(BASE,name))
+              urls=locs(raw)
+              check('Unique URL count '+name,len(urls)==len(set(urls))==count)
+              inventories[name]=urls
+          check('Priority subset',set(inventories['sitemap-priority.xml'])<=set(inventories['sitemap.xml']))
+          for label,ref in [('base',BASE),('candidate',HEAD)]:
+              root=WORK/label
+              root.mkdir()
+              with tarfile.open(fileobj=io.BytesIO(git('archive',ref))) as archive:
+                  archive.extractall(root,filter='data')
+              dest=WORK/(label+'-site')
+              proc=subprocess.run(['jekyll','build','--source',str(root),'--destination',str(dest)],text=True,capture_output=True)
+              print('BUILD',label,proc.stdout[-2000:],proc.stderr[-2000:],flush=True)
+              check('Full Pages build '+label,proc.returncode==0)
+          base,candidate=WORK/'base-site',WORK/'candidate-site'
+          fa,fb=files(base),files(candidate)
+          check('Compiled inventory unchanged',set(fa)==set(fb))
+          diffs=sorted(p for p in fa if fa[p]!=fb[p])
+          check('Only intended compiled file differs',diffs==[TARGET],diffs)
+          for name,urls in inventories.items():
+              check('Compiled sitemap unchanged '+name,(base/name).read_bytes()==(candidate/name).read_bytes())
+              for url in urls:
+                  aa,bb=file_for(base,url),file_for(candidate,url)
+                  check('Compiled sitemap target '+url,aa.is_file() and bb.is_file())
+                  check('Protected compiled markup '+url,protected(aa.read_bytes())==protected(bb.read_bytes()))
+          print('STATIC_FULL_BUILD_PASS',json.dumps({'checks':checks,'compiledFiles':len(fb),'changed':diffs,'sitemap':99,'priority':33}),flush=True)
+          # Full compiled pages with browser traffic fulfilled entirely from local output.
+          # Remote fonts/analytics and all other external browser requests are blocked.
+          # Fallback fonts are a limitation, not a physical-device visual certification.
+          for engine in ['chromium','firefox','webkit']:
+              with sync_playwright() as pw:
+                  browser=getattr(pw,engine).launch()
+                  try:
+                      for width in [320,375,430,768,1280]:
+                          metrics={}
+                          for label,root in [('base',base),('candidate',candidate)]:
+                              name=f'{engine}/{width}/{label}'
+                              context=browser.new_context(viewport={'width':width,'height':900},service_workers='block')
+                              missing=[]; blocked=[]; errors=[]
+                              def guard(route):
+                                  u=route.request.url
+                                  if u.startswith(ORIGIN+'/') and route.request.method=='GET':
+                                      f=file_for(root,u)
+                                      if f.is_file() and f.resolve().is_relative_to(root.resolve()):
+                                          route.fulfill(status=200,body=f.read_bytes(),content_type=mimetypes.guess_type(str(f))[0] or 'application/octet-stream')
+                                          return
+                                      missing.append(urlparse(u).path)
+                                  else: blocked.append(urlparse(u).hostname)
+                                  route.abort()
+                              context.route('**/*',guard)
+                              page=context.new_page()
+                              page.on('pageerror',lambda e: errors.append(str(e)))
+                              response=page.goto(ORIGIN+'/luxury-hotel-transfers-ibiza/',wait_until='load',timeout=30000)
+                              page.evaluate('document.fonts.ready')
+                              check('Local HTTP 200 '+name,response.status==200)
+                              check('Single H1 '+name,page.locator('h1').count()==1)
+                              check('No missing local resources '+name,not missing,missing)
+                              check('No JS exception '+name,not errors,errors)
+                              check('No Google tag before consent '+name,page.locator('script[src*="googletagmanager.com/gtag/js"]').count()==0)
+                              dims=page.evaluate('({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth})')
+                              metrics[label]=dims['scroll']-dims['client']
+                              locator=page.get_by_role('heading',name=NEW_HEADING,exact=True)
+                              check('Expected heading '+name,locator.count()==(1 if label=='candidate' else 0))
+                              if label=='candidate':
+                                  link=page.get_by_role('link',name='transport coordination for travel advisors and concierge teams',exact=True)
+                                  check('New local link '+name,link.count()==1 and link.get_attribute('href')==NEW_LINK)
+                                  link.focus()
+                                  check('Keyboard focus '+name,link.evaluate('(el)=>document.activeElement===el'))
+                                  check('New link is in viewport width '+name,link.evaluate('(el)=>Array.from(el.getClientRects()).every(r=>r.left>=-1&&r.right<=document.documentElement.clientWidth+1)'))
+                              cases.append({'case':name,'overflowPx':metrics[label],'blockedExternalRequests':len(blocked)})
+                              context.close()
+                          check('No horizontal overflow regression '+engine+'/'+str(width),metrics['candidate']<=max(0,metrics['base']),metrics)
+                  finally:
+                      browser.close()
+          print('BROWSER_PASS',json.dumps({'cases':cases,'count':len(cases),'checks':checks,'externalRequestsForwarded':0,'externalFonts':'blocked; fallback fonts only'}),flush=True)
+          # Separate, read-only canonical HTTP checks. No browser, forms, cookies or POST.
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=build_opener(NoRedirect())
+          live=[]
+          for suffix in ['/services/','/services/private-driver-ibiza.html','/luxury-hotel-transfers-ibiza/']:
+              url=ORIGIN+suffix
+              req=Request(url,headers={'User-Agent':'IPD-ReadOnly-Canonical-QA/1.0','Cache-Control':'no-cache','Accept-Encoding':'identity'})
+              with opener.open(req,timeout=30) as resp:
+                  data=resp.read(2000001)
+                  check('Canonical live HTTP 200 '+suffix,resp.status==200 and resp.url==url and len(data)<=2000000)
+                  d=soup(data)
+                  check('Canonical live self-link '+suffix,[x.get('href') for x in d.select('link[rel=canonical]')]==[url])
+                  check('Live indexable headers '+suffix,'noindex' not in (resp.headers.get('X-Robots-Tag') or '').lower())
+                  check('Live indexable HTML '+suffix,all('noindex' not in (x.get('content') or '').lower() for x in d.select('meta[name=robots],meta[name=googlebot]')))
+                  live.append({'url':url,'status':resp.status,'matchesBuiltBase':data==file_for(base,url).read_bytes()})
+          print('LIVE_HTTP_READONLY',json.dumps(live),flush=True)
+          check('Main and draft refs unchanged',refs()==before)
+          print('PR70_QA_PASS',json.dumps({'base':BASE,'head':HEAD,'checks':checks,'browserCases':len(cases),'liveChecks':live,'releaseApproved':False,'deploys':0,'manualIndexNow':0,'artifactUploads':0}),flush=True)
+          PY
