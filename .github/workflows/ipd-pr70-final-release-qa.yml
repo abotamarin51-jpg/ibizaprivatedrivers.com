@@ -75,7 +75,7 @@ jobs:
               checks+=1
               if not good: raise AssertionError(name+': '+str(detail))
           def git(*args):
-              return subprocess.check_output(['git',*args])
+              return subprocess.check_output(['git','-C',os.environ['GITHUB_WORKSPACE'],*args])
           def refs():
               return dict(x.split()[::-1] for x in git('ls-remote','origin','refs/heads/*','refs/pull/*/head').decode().splitlines())
           def source(ref,path): return git('show',ref+':'+path)
