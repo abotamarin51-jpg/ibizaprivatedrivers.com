@@ -1,0 +1,191 @@
+name: IPD PR71 isolated indexing recovery QA
+on:
+  push:
+    branches:
+      - qa/ipd-pr71-seven-links-20270102
+    paths:
+      - .github/workflows/ipd-pr71-isolated-indexing-qa.yml
+permissions:
+  contents: read
+concurrency:
+  group: ipd-pr71-seven-links
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'abotamarin51-jpg/ibizaprivatedrivers.com' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          show-progress: false
+      - name: Fetch exact published base and draft
+        run: git fetch --no-tags origin 90e81251cb3766119815cae1cf3f7c876b732578 5387739dcc22c5a2a85051f5fbc3b769d74e854b
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: false
+      - name: Install Pages dependencies without cache
+        run: gem install github-pages --version 232 --no-document --quiet > "$RUNNER_TEMP/ruby-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/ruby-deps.log"; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install standard local test browsers
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir -q playwright==1.56.0 beautifulsoup4==4.14.2
+          python -m playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/browser-deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/browser-deps.log"; exit 1; }
+      - name: Verify reversible source changes and compare full offline builds
+        env:
+          RUBYOPT: '-rgithub-pages'
+          JEKYLL_ENV: production
+          PAGES_REPO_NWO: abotamarin51-jpg/ibizaprivatedrivers.com
+          JEKYLL_BUILD_REVISION: 90e81251cb3766119815cae1cf3f7c876b732578
+          JEKYLL_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import hashlib,io,json,mimetypes,os,re,subprocess,tarfile
+          from collections import Counter
+          from pathlib import Path
+          from urllib.parse import urlparse,unquote
+          import xml.etree.ElementTree as ET
+          from bs4 import BeautifulSoup
+          from playwright.sync_api import sync_playwright
+          BASE='90e81251cb3766119815cae1cf3f7c876b732578'
+          HEAD='5387739dcc22c5a2a85051f5fbc3b769d74e854b'
+          ORIGIN='https://ibizaprivatedrivers.com'
+          TARGETS={"luxury-transfers/index.html":["/private-driver-six-senses-ibiza/","/private-driver-7pines-resort-ibiza/","/private-driver-ibiza-gran-hotel/","/private-driver-standard-ibiza/"],"fr/chauffeur-prive-ibiza/index.html":["/fr/guides/visiter-ibiza-sans-conduire/"],"de/privatchauffeur-ibiza/index.html":["/de/guides/ibiza-ohne-auto-privatchauffeur/"],"ar/private-chauffeur-ibiza/index.html":["/ar/guides/ibiza-without-driving/"]}
+          ALLOWED=set(TARGETS)
+          WORK=Path(os.environ['RUNNER_TEMP'])/'ipd-pr71-qa'
+          WORK.mkdir()
+          REPO=Path(os.environ['GITHUB_WORKSPACE'])
+          checks=0
+          cases=[]
+          def check(name,good,detail=None):
+              global checks
+              checks+=1
+              if not good: raise AssertionError(name+': '+str(detail))
+          def git(*args): return subprocess.check_output(['git','-C',str(REPO),*args])
+          def refs():
+              return dict(x.split()[::-1] for x in git('ls-remote','origin','refs/heads/*','refs/pull/*/head').decode().splitlines())
+          def source(ref,path): return git('show',ref+':'+path)
+          def soup(b): return BeautifulSoup(b,'html.parser')
+          def protected(b):
+              d=soup(b)
+              return {sel:[str(x) for x in d.select(sel)] for sel in ['head','h1','h2','h3','script','style','img','form','input','textarea','select']}
+          def links(d): return Counter(a['href'] for a in d.select('a[href]'))
+          def files(root):
+              return {str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
+          def locs(raw):
+              return [e.text for e in ET.fromstring(raw).findall('{*}url/{*}loc')]
+          def file_for(root,url):
+              p=root/unquote(urlparse(url).path).lstrip('/')
+              if p.is_dir(): p=p/'index.html'
+              if not p.exists() and not p.suffix: p=p.with_suffix('.html')
+              return p
+          before=refs()
+          check('Exact refs',before.get('refs/heads/main')==BASE and before.get('refs/pull/71/head')==HEAD)
+          check('Exact parent',git('rev-parse',HEAD+'^').decode().strip()==BASE)
+          check('Only four source files changed',set(git('diff','--name-only',BASE,HEAD).decode().splitlines())==ALLOWED)
+          check('Exactly seven expected destinations',sum(len(v) for v in TARGETS.values())==7)
+          for path,expected in TARGETS.items():
+              a,b=source(BASE,path),source(HEAD,path)
+              da,db=soup(a),soup(b)
+              check('Protected source markup '+path,protected(a)==protected(b))
+              al,bl=links(da),links(db)
+              check('No links removed and only expected added '+path,not al-bl and bl-al==Counter(expected))
+              paragraphs=[p for p in db.select('p') if Counter(x['href'] for x in p.select('a[href]'))==Counter(expected)]
+              check('One contextual paragraph '+path,len(paragraphs)==1)
+              paragraph=paragraphs[0]
+              check('Visible followable anchor attributes '+path,all(a.get_text(strip=True) and not a.has_attr('hidden') and 'nofollow' not in a.get('rel',[]) and not a.has_attr('style') for a in paragraph.select('a[href]')))
+              # Validate exact byte reversal, including all pre-existing links and content.
+              hits=[]
+              for match in re.finditer(rb'<p(?:\s[^>]*)?>[\s\S]*?</p>',b):
+                  if links(soup(match.group()))==Counter(expected):
+                      hits.append(match)
+              check('Exact single reversible insertion '+path,len(hits)==1 and b[:hits[0].start()]+b[hits[0].end():]==a)
+          inventories={}
+          for name,count in [('sitemap.xml',99),('sitemap-priority.xml',33)]:
+              raw=source(HEAD,name)
+              check('Sitemap bytes unchanged '+name,raw==source(BASE,name))
+              urls=locs(raw)
+              check('Unique URLs '+name,len(urls)==len(set(urls))==count)
+              inventories[name]=urls
+          check('Priority subset',set(inventories['sitemap-priority.xml'])<=set(inventories['sitemap.xml']))
+          check('All seven targets in general sitemap',all(ORIGIN+u in inventories['sitemap.xml'] for vs in TARGETS.values() for u in vs))
+          check('Published PR70 hotel page unchanged',source(BASE,'luxury-hotel-transfers-ibiza/index.html')==source(HEAD,'luxury-hotel-transfers-ibiza/index.html'))
+          for label,ref in [('base',BASE),('candidate',HEAD)]:
+              root=WORK/label
+              root.mkdir()
+              with tarfile.open(fileobj=io.BytesIO(git('archive',ref))) as archive:
+                  archive.extractall(root,filter='data')
+              dest=WORK/(label+'-site')
+              proc=subprocess.run(['jekyll','build','--source',str(root),'--destination',str(dest)],text=True,capture_output=True)
+              print('BUILD',label,proc.stdout[-1500:],proc.stderr[-1500:],flush=True)
+              check('Full Pages build '+label,proc.returncode==0)
+          base,candidate=WORK/'base-site',WORK/'candidate-site'
+          fa,fb=files(base),files(candidate)
+          check('Compiled inventory unchanged',set(fa)==set(fb))
+          diffs=sorted(p for p in fa if fa[p]!=fb[p])
+          check('Only authorized four compiled pages differ',set(diffs)==ALLOWED,diffs)
+          for name,urls in inventories.items():
+              check('Compiled sitemap unchanged '+name,(base/name).read_bytes()==(candidate/name).read_bytes())
+              for url in urls:
+                  aa,bb=file_for(base,url),file_for(candidate,url)
+                  check('Compiled sitemap target '+url,aa.is_file() and bb.is_file())
+                  check('Protected compiled markup '+url,protected(aa.read_bytes())==protected(bb.read_bytes()))
+          print('STATIC_FULL_BUILD_PASS',json.dumps({'checks':checks,'compiledFiles':len(fb),'changed':diffs,'sitemap':99,'priority':33}),flush=True)
+          # Serve all same-origin GET requests locally. Abort all other requests.
+          # External fonts use fallbacks; no live browsing, analytics or contact submission.
+          with sync_playwright() as pw:
+              for engine in ['chromium','firefox','webkit']:
+                  browser=getattr(pw,engine).launch()
+                  try:
+                      for width in [320,375,430,768,1280]:
+                          for target,expected in TARGETS.items():
+                              metrics={}
+                              for label,root in [('base',base),('candidate',candidate)]:
+                                  name=f'{engine}/{width}/{label}/{target}'
+                                  context=browser.new_context(viewport={'width':width,'height':900},service_workers='block')
+                                  missing=[]; blocked=[]; errors=[]
+                                  def guard(route):
+                                      u=route.request.url
+                                      if u.startswith(ORIGIN+'/') and route.request.method=='GET':
+                                          f=file_for(root,u)
+                                          if f.is_file() and f.resolve().is_relative_to(root.resolve()):
+                                              route.fulfill(status=200,body=f.read_bytes(),content_type=mimetypes.guess_type(str(f))[0] or 'application/octet-stream')
+                                              return
+                                          missing.append(urlparse(u).path)
+                                      else: blocked.append(urlparse(u).hostname)
+                                      route.abort()
+                                  context.route('**/*',guard)
+                                  page=context.new_page()
+                                  page.on('pageerror',lambda e: errors.append(str(e)))
+                                  response=page.goto(ORIGIN+'/'+target.removesuffix('index.html'),wait_until='load',timeout=30000)
+                                  page.evaluate('document.fonts.ready')
+                                  check('Local HTTP 200 '+name,response.status==200)
+                                  check('Single H1 '+name,page.locator('h1').count()==1)
+                                  check('No Google tag before consent '+name,page.locator('script[src*="googletagmanager.com/gtag/js"]').count()==0)
+                                  dims=page.evaluate('({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth})')
+                                  metrics[label]={'overflow':dims['scroll']-dims['client'],'missing':sorted(set(missing)),'errors':sorted(set(errors))}
+                                  for dest in expected:
+                                      link=page.locator('a[href="'+dest+'"]')
+                                      check('Expected new link count '+name+' '+dest,link.count()==(1 if label=='candidate' else 0))
+                                      if label=='candidate':
+                                          check('New link visible '+name+' '+dest,link.is_visible())
+                                          check('New link destination exists '+name+' '+dest,file_for(root,ORIGIN+dest).is_file())
+                                          link.focus()
+                                          check('New link keyboard focus '+name+' '+dest,link.evaluate('(el)=>document.activeElement===el'))
+                                          check('New link horizontal bounds '+name+' '+dest,link.evaluate('(el)=>Array.from(el.getClientRects()).every(r=>r.left>=-1&&r.right<=document.documentElement.clientWidth+1)'))
+                                  cases.append({'case':name,'overflowPx':metrics[label]['overflow'],'missing':metrics[label]['missing'],'errors':metrics[label]['errors'],'blockedExternalRequests':len(blocked)})
+                                  context.close()
+                              check('No new missing assets '+engine+'/'+str(width)+'/'+target,set(metrics['candidate']['missing'])<=set(metrics['base']['missing']),metrics)
+                              check('No new JS errors '+engine+'/'+str(width)+'/'+target,set(metrics['candidate']['errors'])<=set(metrics['base']['errors']),metrics)
+                              check('No horizontal overflow regression '+engine+'/'+str(width)+'/'+target,metrics['candidate']['overflow']<=max(0,metrics['base']['overflow']),metrics)
+                  finally:
+                      browser.close()
+          print('BROWSER_PASS',json.dumps({'count':len(cases),'checks':checks,'externalRequestsForwarded':0,'externalFonts':'blocked; fallback fonts only','baselineMissingCases':sum(bool(x['missing']) for x in cases if '/base/' in x['case']),'baselineErrorCases':sum(bool(x['errors']) for x in cases if '/base/' in x['case']),'overflowCases':sum(x['overflowPx']>0 for x in cases)}),flush=True)
+          check('All repository branch and PR refs unchanged during QA',refs()==before)
+          print('PR71_QA_PASS',json.dumps({'base':BASE,'head':HEAD,'checks':checks,'browserCases':len(cases),'linksAdded':7,'sourcePages':4,'urls':99,'priority':33,'releaseAuthorized':False,'deploys':0,'manualIndexNow':0,'artifactUploads':0}),flush=True)
+          PY
